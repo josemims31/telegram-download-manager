@@ -1,0 +1,186 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+)
+
+type savedSettings struct {
+	Telegram     TelegramConfig
+	Destinations []Destination
+	UpdateMode   string
+}
+
+type destinationSetting struct {
+	Destination
+	HasPassword bool
+}
+
+func loadWebSettings(cfg *Config) error {
+	raw, err := os.ReadFile(filepath.Join(cfg.StateDir, "web-settings.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var settings savedSettings
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		return errors.New("后台设置文件无法读取")
+	}
+	cfg.Telegram, cfg.Destinations, cfg.Updates.Mode = settings.Telegram, settings.Destinations, settings.UpdateMode
+	return nil
+}
+
+func (d *dashboard) getSettings(w http.ResponseWriter, r *http.Request) {
+	destinations := make([]destinationSetting, 0, len(d.cfg.Destinations))
+	for _, item := range d.cfg.Destinations {
+		has := item.Password != ""
+		item.Password = ""
+		destinations = append(destinations, destinationSetting{item, has})
+	}
+	respond(w, 200, map[string]any{"apiID": d.cfg.Telegram.APIID, "hasAPIHash": d.cfg.Telegram.APIHash != "",
+		"destinations": destinations, "localRoots": d.cfg.LocalRoots, "updateMode": d.cfg.Updates.Mode,
+		"canInstall": validUpdateKey(d.cfg.Updates.PublicKey) && d.cfg.Updates.Repository != "",
+		"repository": d.cfg.Updates.Repository, "demo": d.demo})
+}
+
+func validLocalDir(roots []string, value string) (string, error) {
+	if !filepath.IsAbs(value) {
+		return "", errors.New("请输入本地目录的绝对路径")
+	}
+	value = filepath.Clean(value)
+	if value, err := filepath.EvalSymlinks(value); err == nil {
+		for _, root := range roots {
+			real, err := filepath.EvalSymlinks(root)
+			if err == nil && within(real, value) {
+				info, err := os.Stat(value)
+				if err == nil && info.IsDir() {
+					return value, nil
+				}
+			}
+		}
+	}
+	return "", errors.New("本地目录必须存在且位于允许的路径内")
+}
+
+func (d *dashboard) localFolders(w http.ResponseWriter, r *http.Request) {
+	value := r.URL.Query().Get("path")
+	if value == "" {
+		respond(w, 200, d.cfg.LocalRoots)
+		return
+	}
+	dir, err := validLocalDir(d.cfg.LocalRoots, value)
+	if err != nil {
+		problem(w, 400, err)
+		return
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		problem(w, 403, errors.New("没有读取本地目录的权限"))
+		return
+	}
+	out := make([]string, 0)
+	for _, f := range files {
+		if f.IsDir() && !strings.HasPrefix(f.Name(), ".") {
+			out = append(out, filepath.Join(dir, f.Name()))
+		}
+	}
+	respond(w, 200, out)
+}
+
+func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
+	var form struct {
+		Telegram     *TelegramConfig
+		Destinations *[]Destination
+		UpdateMode   string
+	}
+	if !readJSON(w, r, &form) {
+		return
+	}
+	d.changeMu.Lock()
+	defer d.changeMu.Unlock()
+	if d.applying {
+		problem(w, 409, errors.New("正在应用其他设置，请刷新后再试"))
+		return
+	}
+	cfg := d.cfg
+	if form.Telegram != nil {
+		if d.demo {
+			problem(w, 400, errors.New("演示环境不会连接 Telegram"))
+			return
+		}
+		cfg.Telegram = *form.Telegram
+		cfg.Telegram.APIHash = strings.TrimSpace(cfg.Telegram.APIHash)
+		if cfg.Telegram.APIHash == "" && cfg.Telegram.APIID != 0 && cfg.Telegram.APIID == d.cfg.Telegram.APIID {
+			cfg.Telegram.APIHash = d.cfg.Telegram.APIHash
+		}
+		if cfg.Telegram != d.cfg.Telegram && d.worker.source.state().Label != "" {
+			problem(w, 409, errors.New("请先退出 Telegram 账号，再更换 API 配置"))
+			return
+		}
+	}
+	if form.Destinations != nil {
+		dests := slices.Clone(*form.Destinations)
+		for i := range dests {
+			t := &dests[i]
+			t.Path, t.Name = strings.TrimSpace(t.Path), strings.TrimSpace(t.Name)
+			if t.Type == "local" {
+				path, err := validLocalDir(cfg.LocalRoots, t.Path)
+				if err != nil {
+					problem(w, 400, err)
+					return
+				}
+				t.Path, t.Username, t.Password = path, "", ""
+			} else {
+				if d.demo {
+					problem(w, 400, errors.New("演示只使用隔离的本地目录"))
+					return
+				}
+				if t.Password == "" {
+					for _, old := range cfg.Destinations {
+						if t.ID == old.ID && t.Type == old.Type && t.Path == old.Path && t.Username == old.Username {
+							t.Password = old.Password
+							break
+						}
+					}
+				}
+			}
+		}
+		cfg.Destinations = dests
+	}
+	if form.UpdateMode != "" {
+		cfg.Updates.Mode = form.UpdateMode
+	}
+	if err := validateConfig(cfg); err != nil {
+		problem(w, 400, err)
+		return
+	}
+	if cfg.Telegram == d.cfg.Telegram && cfg.Updates.Mode == d.cfg.Updates.Mode && reflect.DeepEqual(cfg.Destinations, d.cfg.Destinations) {
+		respond(w, 200, map[string]bool{"reloading": false})
+		return
+	}
+	raw, err := json.MarshalIndent(savedSettings{cfg.Telegram, cfg.Destinations, cfg.Updates.Mode}, "", "  ")
+	if err == nil {
+		err = atomicFile(filepath.Join(cfg.StateDir, "web-settings.json"), raw, 0600)
+	}
+	if err != nil {
+		problem(w, 500, errors.New("无法保存后台设置"))
+		return
+	}
+	d.applying = true
+	respond(w, 200, map[string]bool{"reloading": true})
+	time.AfterFunc(250*time.Millisecond, func() {
+		select {
+		case d.reload <- struct{}{}:
+		default:
+		}
+	})
+}

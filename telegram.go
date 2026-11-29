@@ -1,0 +1,715 @@
+package main
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/session"
+	gotd "github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/auth"
+	"github.com/gotd/td/telegram/peers"
+	"github.com/gotd/td/telegram/query"
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
+)
+
+var (
+	errLogin   = errors.New("请先登录 Telegram 账号")
+	errNoMedia = errors.New("这条消息没有可下载的附件，或受到 Telegram 内容保护")
+	userRE     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{2,31}$`)
+	phoneRE    = regexp.MustCompile(`^\+[1-9][0-9]{5,14}$`)
+	codeRE     = regexp.MustCompile(`^[0-9]{1,8}$`)
+)
+
+type Media struct {
+	Name   string
+	Size   int64
+	Stream func(context.Context, io.Writer) error
+}
+
+type HistoryPage struct {
+	Next, Highest, Scanned int
+	Found                  []Discovered
+	Done                   bool
+}
+
+type AccountState struct {
+	Label, Step string
+	ID          int64 `json:"-"`
+}
+
+type telegramSource interface {
+	state() AccountState
+	login(context.Context, string, string) error
+	resolve(context.Context, string) (Peer, error)
+	dialogs(context.Context) ([]Peer, error)
+	history(context.Context, Task, int) (HistoryPage, error)
+	media(context.Context, Peer, int) (Media, error)
+}
+
+func parseLink(raw string) (string, int, error) {
+	raw = strings.TrimSpace(raw)
+	bad := errors.New("请输入 Telegram 消息链接，如 https://t.me/channel/123")
+	if !strings.Contains(raw, "://") && strings.HasPrefix(raw, "t.me/") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Port() != "" {
+		return "", 0, bad
+	}
+	params, err := url.ParseQuery(u.RawQuery)
+	if err != nil || params.Has("comment") {
+		return "", 0, errors.New("请使用消息本身的链接，讨论区评论链接不能直接下载")
+	}
+	var ref, post string
+	switch {
+	case u.Scheme == "tg" && u.Host == "resolve":
+		ref, post = params.Get("domain"), params.Get("post")
+	case u.Scheme == "tg" && u.Host == "privatepost":
+		ref, post = "channel:"+params.Get("channel"), params.Get("post")
+	case u.Scheme == "http" || u.Scheme == "https":
+		switch strings.ToLower(u.Host) {
+		case "t.me", "telegram.me", "telegram.dog":
+		default:
+			return "", 0, bad
+		}
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) > 0 && parts[0] == "s" {
+			parts = parts[1:]
+		}
+		if len(parts) >= 3 && parts[0] == "c" {
+			ref, parts = "channel:"+parts[1], parts[2:]
+		} else if len(parts) >= 2 {
+			ref, parts = parts[0], parts[1:]
+		} else {
+			return "", 0, bad
+		}
+		if len(parts) < 1 || len(parts) > 2 {
+			return "", 0, bad
+		}
+		if len(parts) == 2 {
+			if _, err := positive(parts[0], 32); err != nil {
+				return "", 0, bad
+			}
+		}
+		post = parts[len(parts)-1]
+	default:
+		return "", 0, bad
+	}
+	if a, ok := strings.CutPrefix(ref, "channel:"); ok {
+		if _, err := positive(a, 64); err != nil {
+			return "", 0, bad
+		}
+	} else if !userRE.MatchString(ref) {
+		return "", 0, bad
+	} else {
+		ref = "@" + ref
+	}
+	value, err := positive(post, 32)
+	if err != nil {
+		return "", 0, bad
+	}
+	return ref, int(value), nil
+}
+
+func positive(s string, bits int) (int64, error) {
+	if s == "" || strings.ContainsFunc(s, func(r rune) bool { return r < '0' || r > '9' }) {
+		return 0, os.ErrInvalid
+	}
+	v, err := strconv.ParseInt(s, 10, bits)
+	if v <= 0 || err != nil {
+		return 0, os.ErrInvalid
+	}
+	return v, nil
+}
+
+func (p Peer) key() string { return p.Kind + ":" + strconv.FormatInt(p.ID, 10) }
+func (p Peer) input() tg.InputPeerClass {
+	switch p.Kind {
+	case "channel":
+		return &tg.InputPeerChannel{ChannelID: p.ID, AccessHash: p.AccessHash}
+	case "chat":
+		return &tg.InputPeerChat{ChatID: p.ID}
+	case "user":
+		return &tg.InputPeerUser{UserID: p.ID, AccessHash: p.AccessHash}
+	case "self":
+		return &tg.InputPeerSelf{}
+	}
+	return &tg.InputPeerEmpty{}
+}
+
+func makePeer(input tg.InputPeerClass, title string) Peer {
+	switch p := input.(type) {
+	case *tg.InputPeerChannel:
+		return Peer{"channel", title, p.ChannelID, p.AccessHash}
+	case *tg.InputPeerChat:
+		return Peer{"chat", title, p.ChatID, 0}
+	case *tg.InputPeerUser:
+		return Peer{"user", title, p.UserID, p.AccessHash}
+	case *tg.InputPeerSelf:
+		return Peer{"self", title, 1, 0}
+	default:
+		return Peer{}
+	}
+}
+
+func samePeer(p Peer, value tg.PeerClass) bool {
+	switch v := value.(type) {
+	case *tg.PeerChannel:
+		return p.Kind == "channel" && v.ChannelID == p.ID
+	case *tg.PeerChat:
+		return p.Kind == "chat" && v.ChatID == p.ID
+	case *tg.PeerUser:
+		return p.Kind == "self" || p.Kind == "user" && v.UserID == p.ID
+	}
+	return false
+}
+
+type privateSession struct {
+	filename string
+	cipher   cipher.AEAD
+	mu       sync.Mutex
+}
+
+func makeSession(dir string) (*privateSession, error) {
+	keyFile := filepath.Join(dir, "telegram.key")
+	key, err := os.ReadFile(keyFile)
+	if errors.Is(err, os.ErrNotExist) {
+		key = make([]byte, 32)
+		if _, err = rand.Read(key); err == nil {
+			err = atomicFile(keyFile, key, 0600)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	if len(key) != 32 {
+		return nil, errors.New("Telegram 会话密钥无效")
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	box, err := cipher.NewGCMWithRandomNonce(block)
+	return &privateSession{filename: filepath.Join(dir, "telegram.session"), cipher: box}, err
+}
+
+func (s *privateSession) LoadSession(_ context.Context) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, err := os.ReadFile(s.filename)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, session.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.cipher.Open(nil, nil, data, []byte("tdm-telegram-session-v1"))
+}
+func (s *privateSession) StoreSession(_ context.Context, data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return atomicFile(s.filename, s.cipher.Seal(nil, nil, data, []byte("tdm-telegram-session-v1")), 0600)
+}
+
+type floodError struct{ Until int64 }
+
+func (f floodError) Error() string {
+	return fmt.Sprintf("Telegram 要求等待，%s 后可重试", time.Unix(f.Until, 0).Local().Format("01-02 15:04:05"))
+}
+
+type account struct {
+	mu              sync.RWMutex
+	client          *gotd.Client
+	profile         AccountState
+	phone, codeHash string
+	expires         time.Time
+	known           map[string]Peer
+	gate            chan struct{}
+	flood           atomic.Int64
+	floodPath       string
+}
+
+func newAccount(ctx context.Context, cfg Config) (*account, error) {
+	a := &account{known: map[string]Peer{}, gate: make(chan struct{}, 1), floodPath: filepath.Join(cfg.StateDir, "telegram.wait")}
+	if cfg.Telegram.APIID == 0 {
+		a.profile.Step = "config"
+		return a, nil
+	}
+	s, err := makeSession(cfg.StateDir)
+	if err != nil {
+		return nil, err
+	}
+	if raw, err := os.ReadFile(a.floodPath); err == nil {
+		deadline, _ := strconv.ParseInt(string(raw), 10, 64)
+		a.flood.Store(deadline)
+	}
+	go a.run(ctx, cfg, s)
+	return a, nil
+}
+
+func (a *account) guard(next tg.Invoker) gotd.InvokeFunc {
+	return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+		if t := a.flood.Load(); t > time.Now().Unix() {
+			return floodError{t}
+		}
+		err := next.Invoke(ctx, input, output)
+		if delay, ok := tgerr.AsFloodWait(err); ok {
+			t := time.Now().Add(delay + time.Second).Unix()
+			for last := a.flood.Load(); t > last; last = a.flood.Load() {
+				if a.flood.CompareAndSwap(last, t) {
+					_ = atomicFile(a.floodPath, []byte(strconv.FormatInt(t, 10)), 0600)
+					break
+				}
+			}
+			return floodError{a.flood.Load()}
+		}
+		return err
+	}
+}
+func (a *account) run(ctx context.Context, cfg Config, s *privateSession) {
+	for ctx.Err() == nil {
+		client := gotd.NewClient(cfg.Telegram.APIID, cfg.Telegram.APIHash, gotd.Options{
+			SessionStorage: s, NoUpdates: true, Middlewares: []gotd.Middleware{gotd.MiddlewareFunc(a.guard)},
+		})
+		_ = client.Run(ctx, func(c context.Context) error {
+			a.mu.Lock()
+			a.client = client
+			a.mu.Unlock()
+			a.refreshAuth(c, client)
+			<-c.Done()
+			return c.Err()
+		})
+		a.mu.Lock()
+		a.client = nil
+		a.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+func (a *account) state() AccountState {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.client == nil && a.profile.Step == "ready" {
+		return AccountState{Label: a.profile.Label, Step: "offline", ID: a.profile.ID}
+	}
+	return a.profile
+}
+func (a *account) acquire(ctx context.Context) (*gotd.Client, func(), error) {
+	select {
+	case a.gate <- struct{}{}:
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+	release := func() { <-a.gate }
+	a.mu.RLock()
+	c, p := a.client, a.profile
+	a.mu.RUnlock()
+	if c == nil {
+		release()
+		if p.Step == "config" {
+			return nil, nil, errors.New("请在配置中填写 Telegram API ID 和 API Hash")
+		}
+		return nil, nil, errors.New("Telegram 暂未连接")
+	}
+	return c, release, nil
+}
+
+func (a *account) refreshAuth(ctx context.Context, c *gotd.Client) {
+	op, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	s, err := c.Auth().Status(op)
+	if err != nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if s.Authorized && s.User != nil {
+		a.profile = AccountState{Label: strings.TrimSpace(s.User.FirstName + " " + s.User.LastName), Step: "ready", ID: s.User.ID}
+		if a.profile.Label == "" {
+			a.profile.Label = "Telegram 账号"
+		}
+	} else if a.profile.Step == "ready" {
+		a.profile = AccountState{}
+	}
+}
+
+func (a *account) login(ctx context.Context, step, value string) error {
+	c, done, err := a.acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	a.mu.RLock()
+	current, phone, hash, expires := a.profile.Step, a.phone, a.codeHash, a.expires
+	a.mu.RUnlock()
+	setStep := func(step string) { a.mu.Lock(); a.profile.Step = step; a.mu.Unlock() }
+	switch step {
+	case "phone":
+		if current == "ready" {
+			return errors.New("请先退出当前 Telegram 账号")
+		}
+		if !phoneRE.MatchString(value) {
+			return errors.New("请输入带国家码的手机号")
+		}
+		response, err := c.Auth().SendCode(ctx, value, auth.SendCodeOptions{})
+		if err != nil {
+			return err
+		}
+		switch response := response.(type) {
+		case *tg.AuthSentCode:
+			a.mu.Lock()
+			a.phone, a.codeHash, a.expires = value, response.PhoneCodeHash, time.Now().Add(5*time.Minute)
+			a.profile.Step = "code"
+			a.mu.Unlock()
+		case *tg.AuthSentCodeSuccess:
+			a.refreshAuth(ctx, c)
+		default:
+			return errors.New("Telegram 返回了当前版本不支持的登录方式")
+		}
+	case "code":
+		if current != "code" || time.Now().After(expires) {
+			setStep("")
+			return errors.New("验证码已过期，请重新发送")
+		}
+		if !codeRE.MatchString(value) {
+			return errors.New("请输入 Telegram 验证码")
+		}
+		_, err := c.Auth().SignIn(ctx, phone, value, hash)
+		if errors.Is(err, auth.ErrPasswordAuthNeeded) {
+			setStep("password")
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		a.refreshAuth(ctx, c)
+	case "password":
+		if current != "password" || time.Now().After(expires) {
+			setStep("")
+			return errors.New("登录流程已过期")
+		}
+		if _, err := c.Auth().Password(ctx, value); err != nil {
+			return err
+		}
+		a.refreshAuth(ctx, c)
+	case "logout":
+		if _, err := c.API().AuthLogOut(ctx); err != nil {
+			return err
+		}
+		a.mu.Lock()
+		a.profile = AccountState{}
+		clear(a.known)
+		a.mu.Unlock()
+	case "reset":
+		if current == "ready" {
+			return nil
+		}
+		setStep("")
+	default:
+		return os.ErrInvalid
+	}
+	if a.state().Step == "ready" || step == "reset" || step == "logout" {
+		a.mu.Lock()
+		a.phone, a.codeHash = "", ""
+		a.mu.Unlock()
+	}
+	return nil
+}
+
+func (a *account) dialogs(ctx context.Context) ([]Peer, error) {
+	c, done, err := a.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return a.readDialogs(ctx, c)
+}
+
+func (a *account) readDialogs(ctx context.Context, c *gotd.Client) ([]Peer, error) {
+	if a.state().Step != "ready" {
+		return nil, errLogin
+	}
+	cache := map[string]Peer{}
+	for _, folder := range []int{0, 1} {
+		iter := query.GetDialogs(c.API()).FolderID(folder).BatchSize(80).Iter()
+		for iter.Next(ctx) {
+			elem := iter.Value()
+			p := makePeer(elem.Peer, "")
+			switch p.Kind {
+			case "chat":
+				if ch := elem.Entities.Chats()[p.ID]; ch != nil {
+					p.Title = ch.Title
+				}
+			case "channel":
+				if ch := elem.Entities.Channels()[p.ID]; ch != nil {
+					p.Title = ch.Title
+				}
+			case "user":
+				if u := elem.Entities.Users()[p.ID]; u != nil {
+					p.Title = strings.TrimSpace(u.FirstName + " " + u.LastName)
+				}
+			case "self":
+				p.Title = "收藏夹"
+			default:
+				continue
+			}
+			if p.Title == "" {
+				p.Title = p.key()
+			}
+			cache[p.key()] = p
+		}
+		if err := iter.Err(); err != nil {
+			return nil, err
+		}
+	}
+	a.mu.Lock()
+	a.known = cache
+	a.mu.Unlock()
+	result := make([]Peer, 0, len(cache))
+	for _, p := range cache {
+		result = append(result, p)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Title < result[j].Title })
+	return result, nil
+}
+
+func (a *account) resolve(ctx context.Context, ref string) (Peer, error) {
+	c, done, err := a.acquire(ctx)
+	if err != nil {
+		return Peer{}, err
+	}
+	defer done()
+	if a.state().Step != "ready" {
+		return Peer{}, errLogin
+	}
+	if userRE.MatchString(strings.TrimPrefix(ref, "@")) {
+		p, err := (peers.Options{}).Build(c.API()).ResolveDomain(ctx, strings.TrimPrefix(ref, "@"))
+		if err != nil {
+			return Peer{}, err
+		}
+		res := makePeer(p.InputPeer(), p.VisibleName())
+		if res.Kind == "" {
+			return Peer{}, errors.New("不支持这个 Telegram 会话")
+		}
+		return res, nil
+	}
+	a.mu.RLock()
+	p, ok := a.known[ref]
+	a.mu.RUnlock()
+	if ok {
+		return p, nil
+	}
+	items, err := a.readDialogs(ctx, c)
+	if err != nil {
+		return Peer{}, err
+	}
+	for _, item := range items {
+		if item.key() == ref {
+			return item, nil
+		}
+	}
+	return Peer{}, errors.New("当前账号无法访问该聊天，请确认已加入并复制消息链接")
+}
+
+func protected(chats []tg.ChatClass, p Peer) bool {
+	for _, chat := range chats {
+		switch value := chat.(type) {
+		case *tg.Chat:
+			if p.Kind == "chat" && p.ID == value.ID && value.Noforwards {
+				return true
+			}
+		case *tg.Channel:
+			if p.Kind == "channel" && p.ID == value.ID && value.Noforwards {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (a *account) history(ctx context.Context, task Task, limit int) (HistoryPage, error) {
+	c, done, err := a.acquire(ctx)
+	if err != nil {
+		return HistoryPage{}, err
+	}
+	defer done()
+	if a.state().Step != "ready" {
+		return HistoryPage{}, errLogin
+	}
+	req := &tg.MessagesGetHistoryRequest{Peer: task.Peer.input(), OffsetID: task.Cursor, MinID: task.MinID, Limit: limit}
+	if task.Cursor == 0 {
+		req.OffsetDate = task.Before
+	}
+	answer, err := c.API().MessagesGetHistory(ctx, req)
+	if err != nil {
+		return HistoryPage{}, err
+	}
+	result, ok := answer.AsModified()
+	if !ok {
+		return HistoryPage{}, errors.New("Telegram 返回了无效的历史消息响应")
+	}
+	if protected(result.GetChats(), task.Peer) {
+		return HistoryPage{}, errNoMedia
+	}
+	raw := result.GetMessages()
+	page := HistoryPage{Done: len(raw) == 0}
+	for _, item := range raw {
+		id := item.GetID()
+		if id <= 0 || task.Cursor > 0 && id >= task.Cursor || id <= task.MinID {
+			continue
+		}
+		if page.Next == 0 || id < page.Next {
+			page.Next = id
+		}
+		page.Highest = max(id, page.Highest)
+		msg, ok := item.AsNotEmpty()
+		if ok && task.From > 0 && msg.GetDate() < task.From {
+			page.Done = true
+			continue
+		}
+		if ok && task.Before > 0 && msg.GetDate() >= task.Before {
+			continue
+		}
+		page.Scanned++
+		if m, ok := item.(*tg.Message); ok && samePeer(task.Peer, m.PeerID) {
+			media, _, _ := describeMedia(m)
+			if media.Name != "" {
+				page.Found = append(page.Found, Discovered{m.ID, media.Name, media.Size})
+			}
+		}
+	}
+	if len(raw) > 0 && page.Next == 0 {
+		return HistoryPage{}, errors.New("历史消息游标没有向前推进")
+	}
+	return page, nil
+}
+
+func describeMedia(m *tg.Message) (Media, tg.InputFileLocationClass, int) {
+	if m.Noforwards || m.TTLPeriod > 0 {
+		return Media{}, nil, 0
+	}
+	switch raw := m.Media.(type) {
+	case *tg.MessageMediaDocument:
+		doc, ok := raw.Document.(*tg.Document)
+		if !ok || raw.TTLSeconds > 0 {
+			return Media{}, nil, 0
+		}
+		var name string
+		for _, attr := range doc.Attributes {
+			if f, ok := attr.(*tg.DocumentAttributeFilename); ok {
+				name = f.FileName
+				break
+			}
+		}
+		if name == "" {
+			name = fmt.Sprintf("telegram-%d", m.ID)
+			if types, _ := mime.ExtensionsByType(doc.MimeType); len(types) > 0 {
+				name += types[0]
+			}
+		}
+		return Media{Name: assetName(name, m.ID), Size: doc.Size}, doc.AsInputDocumentFileLocation(""), doc.DCID
+	case *tg.MessageMediaPhoto:
+		photo, ok := raw.Photo.(*tg.Photo)
+		if !ok || raw.TTLSeconds > 0 {
+			return Media{}, nil, 0
+		}
+		var variant string
+		var size int64
+		for _, item := range photo.Sizes {
+			switch value := item.(type) {
+			case *tg.PhotoSize:
+				if int64(value.Size) > size {
+					variant, size = value.Type, int64(value.Size)
+				}
+			case *tg.PhotoSizeProgressive:
+				for _, length := range value.Sizes {
+					if int64(length) > size {
+						variant, size = value.Type, int64(length)
+					}
+				}
+			}
+		}
+		if variant != "" {
+			return Media{Name: fmt.Sprintf("telegram-%d.jpg", m.ID), Size: size}, photo.AsInputPhotoFileLocation(variant), photo.DCID
+		}
+	}
+	return Media{}, nil, 0
+}
+
+func (a *account) media(ctx context.Context, p Peer, id int) (Media, error) {
+	c, done, err := a.acquire(ctx)
+	if err != nil {
+		return Media{}, err
+	}
+	defer done()
+	if a.state().Step != "ready" {
+		return Media{}, errLogin
+	}
+	ids := []tg.InputMessageClass{&tg.InputMessageID{ID: id}}
+	var answer tg.MessagesMessagesClass
+	if p.Kind == "channel" {
+		answer, err = c.API().ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{Channel: &tg.InputChannel{ChannelID: p.ID, AccessHash: p.AccessHash}, ID: ids})
+	} else {
+		answer, err = c.API().MessagesGetMessages(ctx, ids)
+	}
+	if err != nil {
+		return Media{}, err
+	}
+	result, ok := answer.AsModified()
+	if !ok || protected(result.GetChats(), p) {
+		return Media{}, errNoMedia
+	}
+	for _, item := range result.GetMessages() {
+		msg, ok := item.(*tg.Message)
+		if !ok || msg.ID != id || !samePeer(p, msg.PeerID) {
+			continue
+		}
+		data, loc, dc := describeMedia(msg)
+		if loc == nil {
+			return Media{}, errNoMedia
+		}
+		data.Stream = func(ctx context.Context, w io.Writer) error {
+			if until := a.flood.Load(); until > time.Now().Unix() {
+				return floodError{until}
+			}
+			// A single worker and a single media-DC connection use upload.getFile.
+			if dc <= 0 {
+				_, err := c.Download(loc).Stream(ctx, w)
+				return err
+			}
+			session, err := c.DC(ctx, dc, 1)
+			if err != nil {
+				return err
+			}
+			defer session.Close()
+			api := tg.NewClient(gotd.MiddlewareFunc(a.guard).Handle(session))
+			_, err = c.Downloader().WithAllowCDN(false).Download(api, loc).Stream(ctx, w)
+			return err
+		}
+		return data, nil
+	}
+	return Media{}, errNoMedia
+}

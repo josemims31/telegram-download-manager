@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Telegram 下载管理器</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/locale.js" defer></script>
+  <script src="/app.js" defer></script>
+  <script src="/settings.js" defer></script>
+</head>
+<body>
+  <section id="auth" class="login" hidden>
+    <form id="login">
+      <div class="mark" aria-hidden="true">↓</div>
+      <h1>Telegram 下载管理器</h1>
+      <label for="web-password">管理密码</label>
+      <input id="web-password" type="password" name="password" required autocomplete="current-password">
+      <p id="login-error" role="alert" class="error"></p>
+      <button class="primary" type="submit">登录</button>
+    </form>
+  </section>
+
+  <div id="dashboard" class="shell" hidden>
+    <aside class="sidebar">
+      <div class="brand"><span class="mark" aria-hidden="true">↓</span><span>Telegram 下载管理器</span></div>
+      <nav class="navigation" aria-label="主导航">
+        <a href="#queue"><i aria-hidden="true">≡</i>下载队列</a>
+        <a href="#link"><i aria-hidden="true">↗</i>链接下载</a>
+        <a href="#history"><i aria-hidden="true">◷</i>历史消息</a>
+        <a href="#files"><i aria-hidden="true">▤</i>文件管理</a>
+        <a href="#account"><i aria-hidden="true">♙</i>Telegram 账号</a>
+        <a href="#settings"><i aria-hidden="true">⚙</i>设置</a>
+      </nav>
+      <div class="sidebar-end">
+        <span id="version"></span>
+        <button id="logout" type="button">退出后台</button>
+      </div>
+    </aside>
+    <main>
+      <header class="top">
+        <h1 id="title">下载队列</h1>
+        <div class="badges"><span id="demo" class="demo" hidden>演示环境</span><span id="account-status"></span><a href="#settings" class="settings-shortcut">设置</a></div>
+      </header>
+      <div id="notice" role="status" hidden></div>
+      <div class="content">
+        <section id="page-queue" data-page="queue">
+          <div class="queue-head">
+            <div class="filters" aria-label="任务状态">
+              <button type="button" data-filter="all" aria-pressed="true">全部</button>
+              <button type="button" data-filter="running" aria-pressed="false">活动</button>
+              <button type="button" data-filter="done" aria-pressed="false">已完成</button>
+              <button type="button" data-filter="failed" aria-pressed="false">失败</button>
+            </div>
+            <a class="primary" href="#link">添加链接</a>
+          </div>
+          <div id="queue-list" class="panel"></div>
+        </section>
+
+        <section id="page-link" data-page="link" hidden>
+          <form id="new-link" class="panel input-panel">
+            <label for="links">Telegram 消息链接</label>
+            <textarea id="links" name="links" rows="5" required placeholder="https://t.me/channel/123&#10;每行一条，支持已加入的私有频道"></textarea>
+            <fieldset class="targets"><legend>保存目录</legend><div data-destinations></div></fieldset>
+            <button class="primary" type="submit">加入下载队列</button>
+          </form>
+        </section>
+
+        <section id="page-history" data-page="history" hidden>
+          <form id="new-history" class="panel input-panel">
+            <label for="chat">聊天或频道</label>
+            <div class="field-row">
+              <input id="chat" name="chat" required list="dialogs" placeholder="@公开用户名，或从会话列表选择">
+              <button id="get-dialogs" type="button">读取会话</button>
+              <datalist id="dialogs"></datalist>
+            </div>
+            <div class="fields">
+              <label>下载方式<select name="mode"><option value="older">继续向更早查找</option><option value="newer">下载新增消息</option><option value="rescan">指定范围或重新查看</option></select></label>
+              <label>最多读取消息数<input name="limit" type="number" value="100" min="0" max="50000"><small>0 为全部</small></label>
+              <label>起始日期<input name="from" type="date"></label>
+              <label>结束日期（不含）<input name="before" type="date"></label>
+              <label>从这条消息之前开始<input name="offset" type="number" min="0" max="2147483647" placeholder="可留空"></label>
+            </div>
+            <fieldset class="targets"><legend>保存目录</legend><div data-destinations></div></fieldset>
+            <button type="submit" class="primary">下载历史消息</button>
+          </form>
+          <dialog id="chat-picker" aria-labelledby="chat-picker-heading">
+            <h2 id="chat-picker-heading">选择聊天</h2>
+            <input id="chat-search" type="search" aria-label="查找聊天" placeholder="按名称或 ID 搜索">
+            <div id="chat-options"></div>
+            <form method="dialog" class="dialog-buttons"><button>关闭</button></form>
+          </dialog>
+        </section>
+
+        <section id="page-files" data-page="files" hidden>
+          <div class="file-bar panel">
+            <label for="file-target">保存目录</label><select id="file-target"></select>
+            <button type="button" id="file-up" aria-label="上一级目录">↑</button>
+            <span id="file-path">/</span>
+            <button type="button" id="file-select" aria-pressed="false">多选</button>
+            <button type="button" id="file-refresh">刷新</button>
+          </div>
+          <div class="panel file-table">
+            <table><thead><tr><th scope="col">名称</th><th scope="col">修改时间</th><th scope="col">大小</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead><tbody id="file-rows"></tbody></table>
+            <p id="file-empty" class="empty" hidden></p>
+          </div>
+          <p id="file-count" role="status"></p>
+          <div id="file-menu" class="context panel" role="menu" hidden>
+            <button id="file-download" type="button" role="menuitem">下载</button>
+            <button id="file-delete" type="button" role="menuitem" class="danger">删除</button>
+          </div>
+          <dialog id="file-confirm">
+            <form method="dialog">
+              <h2>删除文件</h2>
+              <p id="file-confirm-text"></p>
+              <div class="dialog-buttons"><button value="cancel" autofocus>取消</button><button value="delete" class="danger">删除</button></div>
+            </form>
+          </dialog>
+        </section>
+
+        <section id="page-account" data-page="account" hidden>
+          <div class="panel input-panel">
+            <p id="telegram-account"></p>
+            <a href="#settings" id="telegram-setup">设置 Telegram API</a>
+            <form id="telegram-login" hidden>
+              <label id="telegram-label" for="telegram-value"></label>
+              <input id="telegram-value" name="value" required autocomplete="off">
+              <button id="telegram-submit" class="primary" type="submit">继续</button>
+            </form>
+            <div class="account-actions">
+              <button id="telegram-reset" type="button" hidden>重新开始</button>
+              <button id="telegram-logout" class="danger" type="button" hidden>退出 Telegram 账号</button>
+            </div>
+          </div>
+        </section>
+
+        <section id="page-settings" data-page="settings" hidden>
+          <form id="settings-language" class="panel input-panel settings-card">
+            <h2>语言</h2>
+            <label for="language">界面语言</label>
+            <select id="language"><option value="zh-CN">简体中文</option><option value="en">English</option></select>
+          </form>
+          <form id="settings-telegram" class="panel input-panel settings-card">
+            <h2>Telegram API</h2>
+            <div class="fields">
+              <label>API ID<input name="api-id" type="number" min="0" max="2147483647" inputmode="numeric"></label>
+              <label>API Hash<input name="api-hash" type="password" autocomplete="off" maxlength="64"></label>
+            </div>
+            <p class="muted"><a href="https://my.telegram.org/apps" target="_blank" rel="noopener noreferrer">获取自己的 Telegram API ID 和 Hash</a></p>
+            <button class="primary" type="submit">保存 API 设置</button>
+          </form>
+          <form id="settings-destinations" class="panel input-panel settings-card">
+            <h2>保存目录</h2>
+            <p class="muted">添加本地、SMB 或 WebDAV 目录。创建任务时可勾选多个。</p>
+            <div id="destination-settings-list"></div>
+            <div class="settings-buttons">
+              <button type="button" id="add-destination">添加目录</button>
+              <button type="submit" class="primary">保存目录设置</button>
+            </div>
+          </form>
+          <dialog id="local-path-picker" aria-labelledby="local-picker-heading">
+            <h2 id="local-picker-heading">选择本地目录</h2>
+            <p id="local-picker-path" class="muted"></p>
+            <div id="local-picker-options"></div>
+            <div class="dialog-buttons">
+              <button type="button" id="local-picker-up">上一级目录</button>
+              <button type="button" id="local-picker-close">关闭</button>
+              <button type="button" class="primary" id="local-picker-select">使用此目录</button>
+            </div>
+          </dialog>
+          <form id="settings-updates" class="panel input-panel settings-card">
+            <h2>软件更新</h2>
+            <div class="update-info"><div><span>当前版本</span><strong id="current-release"></strong></div><div><span>更新方式</span><strong id="update-mode"></strong></div></div>
+            <label for="settings-update-mode">检查策略</label>
+            <select id="settings-update-mode"><option value="manual">手动检查</option><option value="check">每日自动检查</option><option value="install">每日自动检查并安装</option></select>
+            <p id="update-result"></p><p id="update-check-time"></p>
+            <div class="settings-buttons">
+              <button id="check-update" type="button">立即检查</button>
+              <button class="primary" type="submit">保存更新设置</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

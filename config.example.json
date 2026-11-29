@@ -1,0 +1,14 @@
+{
+  "listen": "127.0.0.1:10007",
+  "webPassword": "替换为专用的长密码",
+  "secureCookies": false,
+  "stateDir": "./state",
+  "telegram": {
+    "apiID": 0,
+    "apiHash": ""
+  },
+  "destinations": [
+    { "id": "local", "name": "本地下载", "type": "local", "path": "./downloads" }
+  ],
+  "updates": { "mode": "manual", "repository": "", "publicKey": "" }
+}

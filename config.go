@@ -1,0 +1,190 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+)
+
+type Config struct {
+	Listen         string
+	WebPassword    string
+	SecureCookies  bool
+	StateDir       string
+	Telegram       TelegramConfig
+	LocalRoots     []string
+	AllowedClients []string
+	Destinations   []Destination
+	Updates        UpdateConfig
+}
+
+type TelegramConfig struct {
+	APIID   int
+	APIHash string
+}
+
+type Destination struct {
+	ID, Name, Type, Path, Username, Password string
+	AllowPlainHTTP                           bool
+}
+
+type UpdateConfig struct {
+	Mode, Repository, PublicKey string
+	GitHubToken                 string
+}
+
+var shortID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
+var repoID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,38}/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$`)
+
+func loadConfig(filename string) (Config, error) {
+	var cfg Config
+	f, err := os.Open(filename)
+	if err != nil {
+		return cfg, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return cfg, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 64<<10 {
+		return cfg, errors.New("配置文件必须是普通 JSON 文件，大小不能超过 64 KiB")
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return cfg, errors.New("配置含密码，请将其权限设为 0600")
+	}
+	reader := json.NewDecoder(io.LimitReader(f, 64<<10))
+	reader.DisallowUnknownFields()
+	if err := reader.Decode(&cfg); err != nil {
+		return cfg, fmt.Errorf("配置解析失败：%w", err)
+	}
+	if reader.Decode(new(any)) != io.EOF {
+		return cfg, errors.New("配置只能包含一个 JSON 对象")
+	}
+	if cfg.Listen == "" {
+		cfg.Listen = "127.0.0.1:10007"
+	}
+	host, port, err := net.SplitHostPort(cfg.Listen)
+	if err != nil || host == "" || port == "" {
+		return cfg, errors.New("listen 必须包含明确的地址和端口")
+	}
+	if len(cfg.WebPassword) < 12 || len(cfg.WebPassword) > 256 || cfg.WebPassword == "替换为专用的长密码" {
+		return cfg, errors.New("webPassword 请换成专用密码，长度须为 12 到 256 字节")
+	}
+	base, err := filepath.Abs(filepath.Dir(filename))
+	if err != nil {
+		return cfg, err
+	}
+	resolve := func(name string) string {
+		if filepath.IsAbs(name) {
+			return filepath.Clean(name)
+		}
+		return filepath.Join(base, name)
+	}
+	if cfg.StateDir == "" {
+		cfg.StateDir = "state"
+	}
+	cfg.StateDir = resolve(cfg.StateDir)
+	for i, name := range cfg.LocalRoots {
+		cfg.LocalRoots[i] = resolve(name)
+	}
+	for i := range cfg.Destinations {
+		d := &cfg.Destinations[i]
+		if d.Type == "local" && d.Path != "" {
+			d.Path = resolve(d.Path)
+		}
+	}
+	if len(cfg.LocalRoots) == 0 {
+		for _, d := range cfg.Destinations {
+			if d.Type == "local" && d.Path != "" {
+				cfg.LocalRoots = append(cfg.LocalRoots, d.Path)
+			}
+		}
+	}
+	for _, network := range cfg.AllowedClients {
+		if _, _, err := net.ParseCIDR(network); err != nil {
+			return cfg, errors.New("allowedClients 需要使用 CIDR 网段")
+		}
+	}
+	if cfg.Updates.Mode == "" {
+		cfg.Updates.Mode = "manual"
+	}
+	if err := loadWebSettings(&cfg); err != nil {
+		return cfg, err
+	}
+	return cfg, validateConfig(cfg)
+}
+
+func validateConfig(cfg Config) error {
+	if (cfg.Telegram.APIID > 0) != (cfg.Telegram.APIHash != "") || cfg.Telegram.APIID < 0 {
+		return errors.New("Telegram API ID 与 API Hash 必须同时填写")
+	}
+	if len(cfg.Destinations) == 0 {
+		return errors.New("至少需要配置一个下载目录")
+	}
+	ids := map[string]bool{}
+	locations := map[string]bool{}
+	for i := range cfg.Destinations {
+		d := &cfg.Destinations[i]
+		if !shortID.MatchString(d.ID) || ids[d.ID] || strings.TrimSpace(d.Name) == "" {
+			return errors.New("下载目录须有不同的 id 和名称")
+		}
+		if d.Path == "" {
+			return fmt.Errorf("目录 %s 缺少 path", d.ID)
+		}
+		switch d.Type {
+		case "local":
+			if !filepath.IsAbs(d.Path) || within(d.Path, cfg.StateDir) || within(cfg.StateDir, d.Path) {
+				return fmt.Errorf("目录 %s 与项目数据目录不能互相包含", d.ID)
+			}
+		case "smb":
+			if _, _, _, err := splitSMB(d.Path); err != nil {
+				return fmt.Errorf("目录 %s 的 SMB 地址无效", d.ID)
+			}
+			if d.Username == "" || d.Password == "" {
+				return fmt.Errorf("目录 %s 缺少 SMB 账号密码", d.ID)
+			}
+		case "webdav":
+			u, err := url.Parse(d.Path)
+			if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+				(u.Scheme != "https" && !(d.AllowPlainHTTP && u.Scheme == "http")) {
+				return fmt.Errorf("目录 %s 需要有效的 WebDAV 地址，默认要求 HTTPS", d.ID)
+			}
+		default:
+			return fmt.Errorf("目录 %s 的类型必须为 local、smb 或 webdav", d.ID)
+		}
+		loc := d.Type + ":" + strings.TrimRight(d.Path, "/")
+		if locations[loc] {
+			return fmt.Errorf("下载目录 %s 的位置重复", d.ID)
+		}
+		locations[loc], ids[d.ID] = true, true
+	}
+	if cfg.Updates.Mode != "manual" && cfg.Updates.Mode != "check" && cfg.Updates.Mode != "install" {
+		return errors.New("updates.mode 必须为 manual、check 或 install")
+	}
+	if cfg.Updates.Repository != "" && !repoID.MatchString(cfg.Updates.Repository) {
+		return errors.New("updates.repository 应填写 GitHub owner/repo")
+	}
+	if cfg.Updates.Mode == "install" {
+		if cfg.Updates.Repository == "" || !validUpdateKey(cfg.Updates.PublicKey) {
+			return errors.New("自动安装需要配置 GitHub 仓库和 Ed25519 公钥")
+		}
+		if runtime.GOOS != "linux" {
+			return errors.New("自动安装仅支持 Linux")
+		}
+	}
+	return nil
+}
+
+func within(base, child string) bool {
+	rel, err := filepath.Rel(base, child)
+	return err == nil && filepath.IsLocal(rel)
+}

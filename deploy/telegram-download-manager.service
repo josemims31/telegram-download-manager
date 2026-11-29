@@ -1,0 +1,27 @@
+[Unit]
+Description=Telegram Download Manager
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=tdm
+Group=tdm
+ExecStart=/usr/local/bin/tdm serve --config /etc/tdm/config.json
+StateDirectory=tdm
+ReadWritePaths=-/srv/telegram-downloads
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target
