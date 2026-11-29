@@ -9,6 +9,7 @@ User=tdm
 Group=tdm
 ExecStart=/usr/local/bin/tdm serve --config /etc/tdm/config.json
 StateDirectory=tdm
+StateDirectoryMode=0700
 ReadWritePaths=-/srv/telegram-downloads
 UMask=0077
 NoNewPrivileges=yes
