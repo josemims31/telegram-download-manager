@@ -56,8 +56,97 @@ const english = {
     '请在配置文件中填写 Telegram API ID 和 API Hash': 'Enter Telegram API ID and hash in Settings.',
     '请先登录 Telegram 账号': 'Sign in to Telegram first.',
     '尚未配置签名公钥，暂不能自动安装。': 'A signing public key is required for automatic installation.',
+    '安装更新': 'Install update',
+    '安装 {version}': 'Install {version}',
+    '安装 {version} 并重启服务？': 'Install {version} and restart the service?',
+    '安装更新仅支持 Linux。': 'Installing updates requires Linux.',
+    '请配置 GitHub 更新仓库。': 'Set the GitHub update repository in the configuration file.',
+    '请配置更新签名公钥 updates.publicKey。': 'Set the signing public key in updates.publicKey.',
+    '仓库尚无稳定发布，或私有仓库需要只读令牌。': 'No stable release is available, or this private repository requires a read-only token.',
+    '找不到稳定发布，请检查仓库和令牌权限。': 'No stable release was found. Check the repository and token permissions.',
+    '可用版本已变化，请重新检查并确认。': 'The available version has changed. Check for updates and confirm again.',
+    '请选择检查到的较新版本。': 'Select a newer version from the update check.',
+    '找到新版本 {version}': 'Version {version} is available.',
+    '签名验证通过，正在安全重启': 'Signature verified. The service is restarting.',
+    '更新签名校验失败': 'Update signature verification failed.',
+    '更新清单与当前系统不匹配': 'The update manifest does not match this system.',
+    '请先在配置文件中填写 GitHub 仓库': 'Set the GitHub repository in the configuration file.',
+    '无法连接 GitHub': 'Could not connect to GitHub.',
+    'GitHub 更新响应不完整或过大': 'The GitHub response is incomplete or too large.',
+    '没有可用的稳定版本': 'No stable release is available.',
+    'GitHub 返回 HTTP {code}': 'GitHub returned HTTP {code}.',
+    '更新签名格式有误': 'Invalid update signature format.',
+    '更新清单的版本与发布标签不符': 'The update manifest version does not match the release tag.',
+    '该更新启动失败，已回退到可用版本': 'This update failed to start and was rolled back.',
+    '更新文件大小或 SHA-256 不符': 'The update file size or SHA-256 hash did not match.',
+    'GitHub 发布缺少更新附件': 'The GitHub release is missing update files.',
     '当前已是最新版本': 'You are running the latest version.',
+    '{name} 下载进度': 'Download progress for {name}',
+    '操作来源校验失败': 'Could not verify the request origin.',
+    '登录输入过长': 'The sign-in input is too long.',
+    '读取队列失败': 'Could not read the download queue.',
+    '读取目录失败，请检查连接和权限': 'Could not read the folder. Check connectivity and permissions.',
+    '仅接受 JSON 操作': 'This action accepts JSON only.',
+    '拒绝跨站操作': 'Cross-site requests are blocked.',
+    '请登录管理后台': 'Sign in to the dashboard first.',
+    '请检查聊天、范围、条数和保存目录': 'Check the chat, range, message count, and destinations.',
+    '请求格式无效': 'Invalid request format.',
+    '请选择保存目录，每次可添加 1 至 100 条链接': 'Choose a destination and enter between 1 and 100 links.',
+    '文件已移走或不可访问': 'This file was moved or is inaccessible.',
+    '找不到保存目录': 'Download destination not found.',
+    '没有读取本地目录的权限': 'Permission to read the local folder was denied.',
+    '请输入本地目录的绝对路径': 'Enter an absolute path for the local folder.',
+    '无法保存后台设置': 'Could not save dashboard settings.',
+    '演示只使用隔离的本地目录': 'The demo uses isolated local folders only.',
+    '正在应用其他设置，请刷新后再试': 'Other settings are being applied. Refresh and try again.',
+    '下载目录须有不同的 id 和名称': 'Each destination needs a unique ID and name.',
+    '至少需要配置一个下载目录': 'Configure at least one download destination.',
+    'Telegram API ID 与 API Hash 必须同时填写': 'Enter both the Telegram API ID and hash.',
+    '自动安装仅支持 Linux': 'Automatic installation requires Linux.',
+    '自动安装需要配置 GitHub 仓库和 Ed25519 公钥': 'Set the GitHub repository and Ed25519 public key to enable automatic installation.',
+    '不支持这个 Telegram 会话': 'This Telegram chat is unsupported.',
+    '当前账号无法访问该聊天，请确认已加入并复制消息链接': 'This account cannot access the chat. Make sure you have joined it and copied the message link.',
+    '登录流程已过期': 'The sign-in request has expired.',
+    '历史消息游标没有向前推进': 'Could not advance the message history position.',
+    '请使用消息本身的链接，讨论区评论链接不能直接下载': 'Use the message link. Discussion comment links are unsupported.',
+    '请输入 Telegram 消息链接，如 https://t.me/channel/123': 'Enter a Telegram message link such as https://t.me/channel/123.',
+    '请输入 Telegram 验证码': 'Enter the Telegram verification code.',
+    '请输入带国家码的手机号': 'Enter your phone number with its country code.',
+    '请先退出当前 Telegram 账号': 'Sign out of the current Telegram account first.',
+    '请在配置中填写 Telegram API ID 和 API Hash': 'Set the Telegram API ID and hash.',
+    '验证码已过期，请重新发送': 'The verification code has expired. Request a new code.',
+    '这条消息没有可下载的附件，或受到 Telegram 内容保护': 'This message has no downloadable attachments or is protected by Telegram.',
+    'Telegram 返回了当前版本不支持的登录方式': 'Telegram returned a sign-in method this version does not support.',
+    'Telegram 返回了无效的历史消息响应': 'Telegram returned an invalid message history response.',
+    'Telegram 会话密钥无效': 'The Telegram session key is invalid.',
+    'Telegram 暂未连接': 'Telegram is disconnected.',
+    '此任务不能重试或继续': 'This task cannot be retried or resumed.',
+    '当前任务状态无法执行此操作': 'This action is unavailable in the current task state.',
+    '目录配置已改变，请重新添加任务': 'The destination settings changed. Add the task again.',
+    '所选下载目录不存在': 'The selected destination does not exist.',
+    '所有下载目标都停止写入': 'All destinations stopped accepting writes.',
+    '同名文件过多，无法分配文件名': 'There are too many files with this name.',
+    'Telegram 返回的文件长度与附件信息不匹配': 'The downloaded file size does not match the Telegram attachment.',
+    'WebDAV 连接失败': 'Could not connect to WebDAV.',
+    'WebDAV 目录信息无法解析': 'Could not read WebDAV folder information.',
+    'WebDAV {method} 返回 HTTP {code}': 'WebDAV {method} returned HTTP {code}.',
+    'Telegram 要求等待，{duration} 后可重试': 'Telegram requires a wait. Retry in {duration}.',
+    '目录 {id} 的 SMB 地址无效': 'Destination {id} has an invalid SMB address.',
+    '目录 {id} 缺少 SMB 账号密码': 'Destination {id} needs an SMB username and password.',
+    '目录 {id} 需要有效的 WebDAV 地址，默认要求 HTTPS': 'Destination {id} needs a valid WebDAV URL. HTTPS is required by default.',
+    '目录 {id} 与项目数据目录不能互相包含': 'Destination {id} and the application data directory cannot contain each other.',
+    '目录 {id} 缺少 path': 'Destination {id} needs a path.',
+    '目录 {id} 的类型必须为 local、smb 或 webdav': 'Destination {id} must use the local, smb, or webdav type.',
+    '下载目录 {id} 的位置重复': 'Destination {id} uses a location that is already configured.',
 };
+
+const translatedMessages = [
+    [/^GitHub 返回 HTTP (?<code>\d{3})$/, 'GitHub 返回 HTTP {code}'],
+    [/^WebDAV (?<method>\S+) 返回 HTTP (?<code>\d{3})$/, 'WebDAV {method} 返回 HTTP {code}'],
+    [/^Telegram 要求等待，(?<duration>.+) 后可重试$/, 'Telegram 要求等待，{duration} 后可重试'],
+    ...Object.keys(english).filter(message => message.includes('{id}'))
+        .map(message => [new RegExp('^' + message.replace('{id}', '(?<id>\\S+)') + '$'), message]),
+];
 
 let activeLanguage = 'zh-CN';
 try { activeLanguage = localStorage.getItem('tdm-language') === 'en' ? 'en' : 'zh-CN'; } catch {}
@@ -76,7 +165,16 @@ for (const element of document.querySelectorAll('[placeholder], [aria-label], [t
 }
 
 function t(value, vars = {}) {
-    const text = activeLanguage === 'en' ? (english[value] || value) : value;
+    let text = value;
+    if (activeLanguage === 'en') {
+        if (Object.hasOwn(english, value)) text = english[value];
+        else if (/[\u4e00-\u9fff]/.test(value)) {
+            for (const [pattern, message] of translatedMessages) {
+                const match = pattern.exec(value);
+                if (match) return t(message, match.groups);
+            }
+        }
+    }
     return (text || '').replace(/\{(\w+)\}/g, (match, key) => vars[key] ?? match);
 }
 

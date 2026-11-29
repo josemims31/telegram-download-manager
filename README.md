@@ -1,22 +1,20 @@
 # Telegram 下载管理器
 
-独立重构的管理后台，用一个 Telegram 用户会话下载已获准访问的消息附件。支持原消息链接、按范围下载历史消息、持久化队列和按实际目录浏览文件。默认监听 `127.0.0.1:10007`。
+**简体中文** · [English](README.en.md)
 
-## 从旧项目取用的功能
+通过 Web 后台登录 Telegram 并下载当前账号有权访问的消息附件。默认监听 `127.0.0.1:10007`，后台支持简体中文和 English。
 
-| 功能 | 旧项目 | 新项目 |
-|---|---|---|
-| 从链接下载 | 解析 Telegram 消息链接，以当前账号解析会话并获取附件，然后加入下载队列。 | 支持公开消息、已可访问的私有频道消息及带论坛主题的消息链接。每行一个链接，可选一个或多个保存目录。 |
-| 下载历史消息 | 按聊天读取更早或较新的历史消息，支持条数、日期及起始消息 ID，持久化游标并分批加入队列。 | 使用「下载历史消息」入口。按目标组合保存进度，批次与游标一起入库，重启后继续。只把可以下载的附件加入队列。 |
-| 队列 | 暂停、取消和清除已完成队列记录独立于媒体文件删除。 | 队列直接读取 SQLite。取消或删除任务保留已完成文件，未完成的临时文件会清理。部分目标完成时，重试跳过成功目标。 |
-| 文件管理 | 管理员可查看配置的下载目录，清除文件要显式操作。 | 按实际文件夹浏览每个保存目标，包括手动放入的文件。支持图片缩略图、选择、独立批量下载和确认后删除原文件。 |
-| 保存路径 | 默认本地，也可用内置 SMB 客户端保存。 | 同一任务可选多个本地、SMB、WebDAV 目录。本地和 SMB 直写到目标临时文件。WebDAV 在本机暂存完成，再经 WebDAV 上传并发布，成功或失败都会清理本机暂存。 |
+## 功能
 
-旧项目的实时监控、转发、救援模式、访客、内容审核、AI、集群、备份和同步没有接入。队列删除、文件管理删除和 Telegram 源消息删除是独立操作。
+| 功能 | 说明 |
+|---|---|
+| 从链接下载 | 支持公开消息、当前账号可访问的私有消息及论坛主题中的消息。每行一个链接，可勾选多个保存目录。 |
+| 下载历史消息 | 从会话列表选择聊天，按消息条数、日期或起始消息 ID 下载附件。保存历史读取进度，重启后可继续。 |
+| 下载队列 | 使用 SQLite 保存任务。可暂停、重试和删除任务。同一任务写入多个目录时，重试会跳过已完成的目标。失败或取消时清理未完成的临时文件。 |
+| 保存目录 | 支持本地、SMB 和 WebDAV。文件直接写入本地或 SMB 目标。WebDAV 在本机暂存完整文件，再上传到目标目录。 |
+| 文件管理 | 浏览各目标的实际目录，包括手动放入的文件。支持图片缩略图、多选、批量下载和确认后删除原文件。 |
 
-### 旧项目的救援模式
-
-旧版把符合配置的下载标记为临时保留，默认期限为 48 小时。如果在期限内收到 Telegram 的源消息删除通知，已保存或已成功在途保存的文件会转为长期保留。超过期限且未标记为已救援或固定的文件，会由后台清理。Telegram 已经删除、服务器尚未取得内容的文件无法通过这个模式恢复。该模式依赖源消息删除事件，这一版只分析其行为。
+下载完成的文件永久保留。Telegram 原消息被删除或队列记录被清除时，已保存的文件仍可使用。需要删除文件时，可以在文件管理中操作。
 
 ### Telegram 接口
 
@@ -29,7 +27,7 @@
 
 ## 配置
 
-将 [config.example.json](config.example.json) 保存为 `config.json`，替换管理密码。Linux 权限用 `chmod 600 config.json`，只给服务运行用户读。管理密码直接从 `webPassword` 读取，Telegram 网页登录会话保存在 `stateDir`。相对目录以配置文件所在目录为基准。
+将 [config.example.json](config.example.json) 保存为 `config.json`，替换管理密码。Linux 权限用 `chmod 600 config.json`，只给服务运行用户读。后台管理密码从 `webPassword` 读取，Telegram 登录会话保存在 `stateDir`。相对目录以配置文件所在目录为基准。
 
 | 设置 | 含义 |
 |---|---|
@@ -86,12 +84,22 @@ sudo systemctl status telegram-download-manager
 
 ## GitHub 更新
 
-配置 `updates.repository` 为 `owner/repo`，在「设置 → 软件更新」手动检查，也可选每日检查。私有仓库还需在主配置加入 `updates.githubToken`，建议只授权该仓库的 Contents 读取。自动安装在 Linux 上使用 `install`，另外需要 `updates.publicKey`。公钥是 Ed25519 原始 32 字节的 Base64，私钥留在发布者手里。
+在「设置 → 软件更新」可以选择手动检查、每日自动检查或每日自动检查并安装。公开仓库的 Release 和附件可匿名读取，`updates.githubToken` 留空即可。使用私有仓库时，请在主配置文件中填写该仓库的只读 Contents 令牌。
 
-发布标签采用 `vMAJOR.MINOR.PATCH`。每个平台发布三份 Release 附件，如 `tdm-linux-amd64`、`tdm-linux-amd64.json` 和 `tdm-linux-amd64.sig`。清单包含 `Version`、`OS`、`Arch`、`SHA256`、`Size`，签名是对清单原始字节执行 Ed25519 签名，再以 Base64 写入 .sig。构建时用 `go build -ldflags="-X main.version=v0.1.0" -o tdm-linux-amd64 .` 注入与标签一致的版本。
+本项目提供 Linux x86-64 签名安装包。已有安装可检查主配置文件的 `updates`，通常位于 `/etc/tdm/config.json`。示例配置已填写本项目的仓库和签名公钥。
 
-更新代码只接受已签名且哈希、版本和架构匹配的二进制。更新程序会在状态目录中保存新版，安排进程重新启动。新版不能完成启动时会继续使用上一个版本。
+```json
+"updates": {
+  "mode": "manual",
+  "repository": "josemims31/telegram-download-manager",
+  "publicKey": "dqBBeCTFk4hiH8kUYc/Bgfm609x0JGJmiils4NvmTpA="
+}
+```
+
+首次配置公钥后，执行 `sudo systemctl restart telegram-download-manager` 加载配置。然后在网页中选择并保存「每日自动检查并安装」。从 v0.1.2 起，也可以点「立即检查」，再点「安装」更新到检测到的版本。安装时会校验签名、版本、架构、大小和哈希，然后重启服务。新版本未通过启动检查时会回退。
+
+自行发布时使用 `vMAJOR.MINOR.PATCH` 标签，每个平台附上二进制、JSON 清单和 Ed25519 签名。例如 `tdm-linux-amd64`、`tdm-linux-amd64.json` 和 `tdm-linux-amd64.sig`。清单字段为 `Version`、`OS`、`Arch`、`SHA256`、`Size`，签名为清单原始字节的 Base64 编码 Ed25519 签名。可通过 `go build -ldflags="-X main.version=v0.1.2" -o tdm-linux-amd64 .` 设置与标签一致的版本。
 
 ## 预览
 
-预览可用独立配置运行 `tdm serve --config preview.json --demo`。演示仅允许回环监听，使用本地生成的示例文件、聊天和队列，不填写 Telegram API 或 GitHub 仓库。
+预览可用独立配置运行 `tdm serve --config preview.json --demo`。演示仅允许回环监听，使用本地生成的示例文件、聊天和队列。请在演示配置中将 `telegram.apiID` 设为 `0`，并将 `updates.repository` 留空。

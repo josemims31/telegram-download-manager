@@ -95,6 +95,7 @@ func (d *dashboard) routes() http.Handler {
 	protected("POST /manage/files/delete", d.deleteFiles)
 	protected("GET /manage/update", d.updateInfo)
 	protected("POST /manage/update", d.checkUpdate)
+	protected("POST /manage/update/install", d.installUpdate)
 	protected("GET /manage/settings", d.getSettings)
 	protected("PUT /manage/settings", d.putSettings)
 	protected("GET /manage/local-folders", d.localFolders)
@@ -516,9 +517,25 @@ func (d *dashboard) checkUpdate(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	if err := d.update.check(r.Context(), false); err != nil {
+	if err := d.update.check(r.Context(), false, ""); err != nil {
 		problem(w, 400, err)
 		return
 	}
 	respond(w, 200, d.update.status())
+}
+
+func (d *dashboard) installUpdate(w http.ResponseWriter, r *http.Request) {
+	var body struct{ Version string }
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if d.demo || !releaseTag.MatchString(body.Version) || !newer(body.Version, version) {
+		problem(w, http.StatusBadRequest, errors.New("请选择检查到的较新版本。"))
+		return
+	}
+	if err := d.update.check(r.Context(), true, body.Version); err != nil {
+		problem(w, http.StatusBadRequest, err)
+		return
+	}
+	respond(w, http.StatusAccepted, d.update.status())
 }

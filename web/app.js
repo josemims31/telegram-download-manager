@@ -7,7 +7,6 @@ const labels = {
 };
 const typeLabel = { local: '本地', smb: 'SMB', webdav: 'WebDAV' };
 const statusLabels = { waiting: '等待中', running: '进行中', done: '已完成', failed: '失败', paused: '已暂停', canceled: '已取消' };
-const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
 let session;
 let activePage = '';
 let filter = 'all';
@@ -22,6 +21,8 @@ let fileVisit = 0;
 let selectMode = false;
 let menuFiles;
 let deleteFiles;
+let updateState;
+let updateBusy = false;
 
 function element(tag, text, className) {
     const node = document.createElement(tag);
@@ -42,7 +43,7 @@ function formatBytes(value) {
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
     let index = 0;
     while (value >= 1024 && index < units.length - 1) { value /= 1024; index++; }
-    return value.toLocaleString('zh-CN', { maximumFractionDigits: index ? 1 : 0 }) + ' ' + units[index];
+    return value.toLocaleString(activeLanguage, { maximumFractionDigits: index ? 1 : 0 }) + ' ' + units[index];
 }
 
 async function request(route, body, method = 'POST') {
@@ -154,10 +155,7 @@ function renderPage() {
     if (page === 'queue') void refreshQueue();
     if (page === 'files') void loadFiles(fileDirectory);
     if (page === 'account') void refreshAccount();
-    if (page === 'settings') {
-        void readUpdate();
-        document.dispatchEvent(new Event('settings-open'));
-    }
+    if (page === 'settings') document.dispatchEvent(new Event('settings-open'));
 }
 
 function submit(form, action) {
@@ -270,7 +268,7 @@ function queueRow(row) {
         bar.id = 'progress-' + row.ID;
         bar.max = row.Size;
         bar.value = row.Received;
-        bar.setAttribute('aria-label', row.Name + ' 下载进度');
+        bar.setAttribute('aria-label', t('{name} 下载进度', { name: row.Name }));
         detail.append(bar);
     }
     const state = element('div');
@@ -401,7 +399,7 @@ function fileRow(entry) {
     const cell = element('td');
     cell.append(name);
     const date = Date.parse(entry.Modified);
-    row.append(cell, element('td', date > 0 ? dateFormat.format(date) : '—'), element('td', entry.Directory ? '—' : formatBytes(entry.Size)), actions);
+    row.append(cell, element('td', date > 0 ? new Date(date).toLocaleString(activeLanguage, {dateStyle: 'short', timeStyle: 'short'}) : '—'), element('td', entry.Directory ? '—' : formatBytes(entry.Size)), actions);
     return row;
 }
 
@@ -473,18 +471,42 @@ for (const [id, step] of [['telegram-logout', 'logout'], ['telegram-reset', 'res
 }
 
 function paintUpdate(data) {
-    $('update-result').textContent = t(session.updateConfigured ? data.Message || '尚未检查。' : '在配置文件中填写 GitHub 仓库后即可检查更新。');
+    if (!session) return;
+    updateState = data;
+    $('update-result').textContent = t(
+        session.updateConfigured ? data.Message || '尚未检查。' : '在配置文件中填写 GitHub 仓库后即可检查更新。',
+        { version: data.Latest },
+    );
     $('update-check-time').textContent = data.Checked ? t('上次检查 {time}', {time:data.Checked}) : '';
+    const install = $('install-update');
+    install.hidden = !(session.canInstall && data.Available && !data.Staged);
+    install.disabled = updateBusy;
+    install.textContent = t('安装 {version}', { version: data.Latest });
+    $('check-update').disabled = updateBusy || !session.updateConfigured || data.Staged;
 }
 async function readUpdate() {
     try { paintUpdate(await request('/manage/update')); }
     catch (e) { notice(e.message, true); }
 }
-$('check-update').addEventListener('click', async () => {
-    $('check-update').disabled = true;
-    try { paintUpdate(await request('/manage/update', {})); }
-    catch (e) { notice(e.message, true); }
-    finally { $('check-update').disabled = false; }
+async function runUpdate(route, body) {
+    if (updateBusy) return;
+    updateBusy = true;
+    paintUpdate(updateState || {});
+    try { paintUpdate(await request(route, body)); }
+    catch (e) {
+        await readUpdate();
+        notice(e.message, true);
+    } finally {
+        updateBusy = false;
+        paintUpdate(updateState || {});
+    }
+}
+$('check-update').addEventListener('click', () => runUpdate('/manage/update', {}));
+$('install-update').addEventListener('click', () => {
+    const version = updateState?.Latest;
+    if (version && window.confirm(t('安装 {version} 并重启服务？', { version }))) {
+        void runUpdate('/manage/update/install', { version });
+    }
 });
 
 void start();

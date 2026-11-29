@@ -46,10 +46,12 @@ func (d *dashboard) getSettings(w http.ResponseWriter, r *http.Request) {
 		item.Password = ""
 		destinations = append(destinations, destinationSetting{item, has})
 	}
+	prerequisites := installPrerequisites(d.cfg)
 	respond(w, 200, map[string]any{"apiID": d.cfg.Telegram.APIID, "hasAPIHash": d.cfg.Telegram.APIHash != "",
 		"destinations": destinations, "localRoots": d.cfg.LocalRoots, "updateMode": d.cfg.Updates.Mode,
-		"canInstall": validUpdateKey(d.cfg.Updates.PublicKey) && d.cfg.Updates.Repository != "",
-		"repository": d.cfg.Updates.Repository, "demo": d.demo})
+		"canInstall":           len(prerequisites) == 0 && !d.demo,
+		"installPrerequisites": prerequisites,
+		"repository":           d.cfg.Updates.Repository, "demo": d.demo})
 }
 
 func validLocalDir(roots []string, value string) (string, error) {

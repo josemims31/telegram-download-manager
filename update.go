@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-var version = "v0.1.1"
+var version = "v0.1.2"
 
 const updateExit = 75
 const maxBinarySize = 128 << 20
@@ -43,6 +43,8 @@ type signedUpdate struct {
 
 type updateState struct {
 	Checked, Latest, Message string
+	Available                bool
+	Staged                   bool
 }
 
 type updater struct {
@@ -77,6 +79,20 @@ var githubHTTP = &http.Client{
 func validUpdateKey(encoded string) bool {
 	key, err := base64.StdEncoding.DecodeString(encoded)
 	return err == nil && len(key) == ed25519.PublicKeySize
+}
+
+func installPrerequisites(cfg Config) []string {
+	var missing []string
+	if runtime.GOOS != "linux" {
+		missing = append(missing, "安装更新仅支持 Linux。")
+	}
+	if cfg.Updates.Repository == "" {
+		missing = append(missing, "请配置 GitHub 更新仓库。")
+	}
+	if !validUpdateKey(cfg.Updates.PublicKey) {
+		missing = append(missing, "请配置更新签名公钥 updates.publicKey。")
+	}
+	return missing
 }
 
 func platformAsset() string { return "tdm-" + runtime.GOOS + "-" + runtime.GOARCH }
@@ -131,6 +147,13 @@ func githubGet(ctx context.Context, address string, token ...string) (io.ReadClo
 	}
 	if res.StatusCode != http.StatusOK {
 		res.Body.Close()
+		if res.StatusCode == http.StatusNotFound && req.URL.Host == "api.github.com" &&
+			strings.HasSuffix(req.URL.Path, "/releases/latest") {
+			if req.Header.Get("Authorization") == "" {
+				return nil, errors.New("仓库尚无稳定发布，或私有仓库需要只读令牌。")
+			}
+			return nil, errors.New("找不到稳定发布，请检查仓库和令牌权限。")
+		}
 		return nil, fmt.Errorf("GitHub 返回 HTTP %d", res.StatusCode)
 	}
 	return res.Body, nil
@@ -155,30 +178,37 @@ func (u *updater) status() updateState {
 	return u.state
 }
 
-func (u *updater) check(ctx context.Context, install bool) error {
+func (u *updater) check(ctx context.Context, install bool, expected string) error {
 	if u.cfg.Updates.Repository == "" {
 		return errors.New("请先在配置文件中填写 GitHub 仓库")
 	}
+	if install {
+		if missing := installPrerequisites(u.cfg); len(missing) > 0 {
+			return errors.New(strings.Join(missing, " "))
+		}
+	}
 	u.checkMu.Lock()
 	defer u.checkMu.Unlock()
+	if u.status().Staged {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
 	tag, err := u.latest(ctx)
-	state := updateState{Checked: time.Now().Local().Format("01-02 15:04"), Latest: tag}
+	state := updateState{Checked: time.Now().Local().Format("01-02 15:04"), Latest: tag, Available: newer(tag, version)}
 	if err == nil {
 		switch {
-		case !newer(tag, version):
+		case expected != "" && tag != expected:
+			err = errors.New("可用版本已变化，请重新检查并确认。")
+		case !state.Available:
 			state.Message = "当前已是最新版本"
 		case !install:
-			state.Message = "找到新版本 " + tag
+			state.Message = "找到新版本 {version}"
 		default:
 			err = u.stage(ctx, tag)
 			if err == nil {
 				state.Message = "签名验证通过，正在安全重启"
-				select {
-				case u.restart <- struct{}{}:
-				default:
-				}
+				state.Staged = true
 			}
 		}
 	}
@@ -188,6 +218,14 @@ func (u *updater) check(ctx context.Context, install bool) error {
 	u.mu.Lock()
 	u.state = state
 	u.mu.Unlock()
+	if state.Staged {
+		time.AfterFunc(500*time.Millisecond, func() {
+			select {
+			case u.restart <- struct{}{}:
+			default:
+			}
+		})
+	}
 	return err
 }
 
@@ -321,7 +359,7 @@ func (u *updater) daily(ctx context.Context) {
 		last, _ := strconv.ParseInt(string(raw), 10, 64)
 		if time.Since(time.Unix(last, 0)) >= 24*time.Hour {
 			if err := atomicFile(filename, []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0600); err == nil {
-				if err := u.check(ctx, u.cfg.Updates.Mode == "install"); err != nil && ctx.Err() == nil {
+				if err := u.check(ctx, u.cfg.Updates.Mode == "install", ""); err != nil && ctx.Err() == nil {
 					log.Println("自动检查更新：", err)
 				}
 			}

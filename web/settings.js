@@ -106,6 +106,12 @@
             const mode = $('settings-update-mode');
             mode.value = settings.updateMode;
             mode.querySelector('option[value="install"]').disabled = !settings.canInstall;
+            const hint = $('update-install-prerequisites');
+            hint.textContent = (settings.installPrerequisites || []).map(message => t(message)).join(' ');
+            hint.hidden = !hint.textContent;
+            session.canInstall = settings.canInstall;
+            $('update-mode').textContent = t(mode.selectedOptions[0]?.textContent);
+            await readUpdate();
         } catch (err) {
             notice(err.message, true);
         }

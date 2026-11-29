@@ -291,6 +291,9 @@ func TestDownloadRoutesSecurity(t *testing.T) {
 	if got := req("POST", "/manage/queue", origin, "", "{}", cookie); got.Code != 403 {
 		t.Fatal(got.Code)
 	}
+	if got := req("POST", "/manage/update/install", origin, "", "{}", cookie); got.Code != 403 {
+		t.Fatal(got.Code)
+	}
 	if got := req("GET", "/manage/download?target=local&path=../queue.sqlite", "", "", "", cookie); got.Code != 400 {
 		t.Fatal(got.Code)
 	}
@@ -324,6 +327,26 @@ func TestSignedUpdateMetadata(t *testing.T) {
 type updateRoundTrip func(*http.Request) (*http.Response, error)
 
 func (rt updateRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return rt(r) }
+
+func TestUpdateCheckReportsAvailableVersion(t *testing.T) {
+	var cfg Config
+	cfg.Updates.Repository = "fixture/updates"
+	original := githubHTTP
+	t.Cleanup(func() { githubHTTP = original })
+	githubHTTP = &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != "https://api.github.com/repos/fixture/updates/releases/latest" || req.Header.Get("Authorization") != "" {
+			t.Fatal("expected an anonymous request for the latest release")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"tag_name":"v1.8.0"}`))}, nil
+	})}
+	u := &updater{cfg: cfg}
+	if err := u.check(context.Background(), false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := u.status(); !got.Available || got.Staged || got.Latest != "v1.8.0" {
+		t.Fatal(got)
+	}
+}
 
 func TestGitHubStageVerifiesBinary(t *testing.T) {
 	var cfg Config
