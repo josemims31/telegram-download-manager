@@ -27,7 +27,7 @@ Sign in with your own API ID and hash. The service uses Telegram's documented MT
 
 ## Configuration
 
-Copy [config.example.json](config.example.json) to `config.json` and replace the admin password. On Linux, use `chmod 600 config.json` and make the service user its owner. The admin password comes from `webPassword`. The Telegram sign-in session is stored in `stateDir`. Relative paths are resolved from the configuration file's directory.
+The installer creates `config/config.json` from the [configuration template](config/config.example.json) and generates an admin password. The password comes from `webPassword`. The Telegram sign-in session is stored in `stateDir`. Relative paths are resolved from `config/`. Keep the configuration file at mode 0600.
 
 | Setting | Description |
 |---|---|
@@ -42,7 +42,7 @@ Example destination list
 
 ```json
 [
-  { "id": "local", "name": "Local", "type": "local", "path": "/srv/telegram-downloads" },
+  { "id": "local", "name": "Local", "type": "local", "path": "../data/downloads" },
   { "id": "nas", "name": "NAS", "type": "smb", "path": "//nas/media/telegram", "username": "your-user", "password": "your-password" },
   { "id": "dav", "name": "WebDAV", "type": "webdav", "path": "https://dav.example.net/files/telegram/", "username": "your-user", "password": "your-password" }
 ]
@@ -52,41 +52,51 @@ For SMB, create the share and target folder first. For WebDAV, create the target
 
 Telegram API credentials, destinations, and update policy saved in the dashboard are written to `stateDir/web-settings.json` with mode 0600. Saving settings reloads the service and resumes pending tasks. Manage the admin password, bind address, allowed network ranges, and update signing public key in the main configuration file. To switch languages, open **Settings → Language**.
 
-## Run the service
-
-### Command line
-
-Build from the repository directory with Go 1.27 or a newer patch release.
+## One-command installation
 
 ```sh
-go build -trimpath -o tdm .
-chmod 600 config.json
-./tdm serve --config config.json
+installer=$(mktemp)
+curl -fsSL https://raw.githubusercontent.com/josemims31/telegram-download-manager/main/install.sh -o "$installer" && sudo bash "$installer"
+rm -f "$installer"
 ```
 
-### systemctl
+The installer requires Linux x86-64 with systemd, curl, OpenSSL 3, and Python 3. It verifies the signed release, installs it in `/opt/telegram-download-manager`, starts the service, and enables it at boot. The first installation prints the generated admin password. From a source checkout you can run `sudo bash install.sh`.
 
-This example uses a dedicated `tdm` system user. Set `stateDir` to `/var/lib/tdm` and use `/srv/telegram-downloads` as the local download destination in `config.json`.
+The dashboard defaults to `http://127.0.0.1:10007/`. To open it from another computer, run `ssh -L 10007:127.0.0.1:10007 user@server` and use the same address in your local browser. To change the address, port, or password, edit `/opt/telegram-download-manager/config/config.json` and run `sudo systemctl restart telegram-download-manager`.
+
+| Path | Purpose |
+|---|---|
+| `src/` | Application source and web assets |
+| `config/` | Configuration template and instance configuration |
+| `data/state/` | Database, Telegram session, staging, and application updates |
+| `data/downloads/` | Default local download destination |
+| `/etc/systemd/system/telegram-download-manager.service` | System service and boot entry |
+
+The service uses a dedicated system account. To write to another local destination, grant that account access and add the path to `ReadWritePaths` with `systemctl edit telegram-download-manager`. View logs with `journalctl -u telegram-download-manager`.
+
+## Uninstall
 
 ```sh
-sudo useradd --system --home-dir /var/lib/tdm --shell /usr/sbin/nologin tdm
-sudo install -m 0755 tdm /usr/local/bin/tdm
-sudo install -d -o root -g tdm -m 0750 /etc/tdm
-sudo install -o tdm -g tdm -m 0600 config.json /etc/tdm/config.json
-sudo install -d -o tdm -g tdm -m 0750 /srv/telegram-downloads
-sudo install -m 0644 deploy/telegram-download-manager.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now telegram-download-manager
-sudo systemctl status telegram-download-manager
+sudo bash /opt/telegram-download-manager/install.sh uninstall
 ```
 
-For other local destinations, grant the service user access and add the directories to `ReadWritePaths` in the service unit. View logs with `journalctl -u telegram-download-manager`. Restart with `sudo systemctl restart telegram-download-manager` after editing the main configuration.
+Uninstalling stops the service, disables it at boot, and removes the unit and installation directory. This deletes configuration, sessions, the database, and downloads stored in the directory. External destinations remain available separately.
+
+## Run from the command line
+
+The installer provides the executable. To run it in the foreground, stop the systemd service first and start it as the service user.
+
+```sh
+sudo systemctl stop telegram-download-manager
+cd /opt/telegram-download-manager
+sudo -u telegram-download-manager ./tdm serve
+```
 
 ## GitHub updates
 
 Open **Settings → Software updates** for manual checks, daily checks, or daily checks with automatic installation. Public GitHub releases and assets are readable anonymously, so leave `updates.githubToken` blank. For a private repository, set a token with read-only Contents permission on that repository.
 
-Signed builds are available for Linux x86-64. For an existing installation, check the `updates` block in the main configuration file, normally `/etc/tdm/config.json`. The example configuration includes this repository and its signing public key.
+Signed builds are available for Linux x86-64. The installer and the configuration template set the repository and signing public key. See the `updates` block in the main configuration file.
 
 ```json
 "updates": {
@@ -97,8 +107,6 @@ Signed builds are available for Linux x86-64. For an existing installation, chec
 ```
 
 After adding the signing public key, run `sudo systemctl restart telegram-download-manager` to load it. Then select and save **Check and install daily** in the dashboard. Starting with v0.1.2, you can also select **Check now** and install the version it finds. Installation verifies the signature, version, architecture, size, and hash before restarting the service. If the new version fails its startup checks, the service rolls back.
-
-To publish your own release, tag it `vMAJOR.MINOR.PATCH` and attach a binary, JSON manifest, and Ed25519 signature for each platform. For Linux x86-64, use `tdm-linux-amd64`, `tdm-linux-amd64.json`, and `tdm-linux-amd64.sig`. The manifest contains `Version`, `OS`, `Arch`, `SHA256`, and `Size`. The signature is the Base64-encoded Ed25519 signature of the raw manifest bytes. Set the build version to match the tag with `go build -ldflags="-X main.version=v0.1.2" -o tdm-linux-amd64 .`.
 
 ## Preview
 

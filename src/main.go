@@ -32,7 +32,7 @@ func run(args []string) int {
 		args = args[1:]
 	}
 	flags := flag.NewFlagSet("tdm serve", flag.ContinueOnError)
-	configFile := flags.String("config", "config.json", "配置文件")
+	configFile := flags.String("config", "config/config.json", "配置文件")
 	demo := flags.Bool("demo", false, "仅监听本机的演示数据")
 	child := flags.Bool("internal-child", false, "")
 	trial := flags.String("internal-trial", "", "")

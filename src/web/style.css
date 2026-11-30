@@ -16,7 +16,6 @@
     background: white;
     border: 1px solid var(--line);
     border-radius: 7px;
-    padding: 6px 9px;
 }
 .settings-card + .settings-card { margin-top: 12px; }
 .settings-card h2 { margin-bottom: 10px; }
@@ -230,14 +229,23 @@ h2 {
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
-    font-size: .83rem;
-    color: var(--muted)
+    justify-content: flex-end;
+    font-size: 1rem;
+    color: var(--muted);
+    min-width: 0;
+}
+.badges span,.badges a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    max-width: 100%;
+    padding: 6px 13px;
+    overflow-wrap: anywhere;
 }
 .badges span {
     border: 1px solid var(--line);
     border-radius: 20px;
-    background: #fff;
-    padding: 5px 9px
+    background: #fff
 }
 .badges .demo {
     background: #fff4d8;
@@ -644,7 +652,8 @@ dialog::backdrop {
     }
     .top {
         min-height: 58px;
-        padding: 10px 13px
+        padding: 10px 13px;
+        flex-wrap: wrap;
     }
     .content {
         padding: 14px 9px 35px

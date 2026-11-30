@@ -1,5 +1,5 @@
 config.json
-state/
-downloads/
-dist/
+/data/
+/tdm
+/.installed
 *.exe
