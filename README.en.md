@@ -37,7 +37,7 @@ rm -f "$installer"
 
 The installer requires Linux x86-64 with systemd, curl, OpenSSL 3, and Python 3. It verifies the signed release, installs it in `/opt/telegram-download-manager`, starts the service, and enables it at boot. The first installation prints the generated admin password. From a source checkout you can run `sudo bash install.sh`.
 
-Open `http://<server-ip>:10007/` from your local network. On an existing installation, rerun the command above to set `listen` to `0.0.0.0:10007` and keep the existing password, sessions, and downloads. Omit `--lan` to keep a custom listen address.
+After installation, open `http://<server-ip>:10007/` from your local network.
 
 ## Startup
 
