@@ -16,6 +16,7 @@ const english = {
     '0 为全部': '0 means all messages', '起始日期': 'Start date', '结束日期（不含）': 'End date (exclusive)',
     '从这条消息之前开始': 'Start before this message ID', '可留空': 'Optional', '下载历史消息': 'Download message history',
     '选择聊天': 'Choose a chat', '查找聊天': 'Find a chat', '按名称或 ID 搜索': 'Search by name or ID',
+    '{name}（迁移前）': '{name} (before migration)',
     '没有匹配的聊天': 'No matching chats', '关闭': 'Close', '上一级目录': 'Parent folder',
     '多选': 'Select multiple', '刷新': 'Refresh', '名称': 'Name', '修改时间': 'Modified',
     '大小': 'Size', '操作': 'Actions', '下载': 'Download', '删除': 'Delete', '删除文件': 'Delete files',

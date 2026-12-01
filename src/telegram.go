@@ -480,6 +480,10 @@ func (a *account) readDialogs(ctx context.Context, c *gotd.Client) ([]Peer, erro
 			case "chat":
 				if ch := elem.Entities.Chats()[p.ID]; ch != nil {
 					p.Title = ch.Title
+					target, _ := ch.GetMigratedTo()
+					if channel, ok := target.(interface{ GetChannelID() int64 }); ok {
+						p.migratedTo = channel.GetChannelID()
+					}
 				}
 			case "channel":
 				if ch := elem.Entities.Channels()[p.ID]; ch != nil {

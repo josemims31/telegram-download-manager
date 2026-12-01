@@ -212,8 +212,9 @@ $('get-dialogs').addEventListener('click', async event => {
     event.currentTarget.disabled = true;
     try {
         const items = await request('/manage/dialogs');
+        const name = item => item.migrated ? t('{name}（迁移前）', { name: item.title }) : item.title;
         $('dialogs').replaceChildren(...items.map(item => {
-            const option = new Option('', item.title + ' (' + item.key + ')');
+            const option = new Option('', name(item) + ' (' + item.key + ')');
             option.dataset.key = item.key;
             return option;
         }));
@@ -221,8 +222,8 @@ $('get-dialogs').addEventListener('click', async event => {
         const paint = () => {
             const query = $('chat-search').value.trim().toLocaleLowerCase();
             const list = items.filter(item => (item.title + ' ' + item.key).toLocaleLowerCase().includes(query));
-            $('chat-options').replaceChildren(...list.map(item => button(item.title + ' · ' + item.key, () => {
-                $('chat').value = item.title + ' (' + item.key + ')';
+            $('chat-options').replaceChildren(...list.map(item => button(name(item) + ' · ' + item.key, () => {
+                $('chat').value = name(item) + ' (' + item.key + ')';
                 $('chat-picker').close();
             })));
             if (!list.length) $('chat-options').append(element('p', t('没有匹配的聊天')));

@@ -20,6 +20,7 @@ type Peer struct {
 	Kind, Title    string
 	ID, AccessHash int64
 	Broadcast      bool `json:",omitempty"`
+	migratedTo     int64
 }
 
 type Task struct {

@@ -374,13 +374,26 @@ func (d *dashboard) dialogs(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, err)
 		return
 	}
+	monitorPicker := r.URL.Query().Get("picker") == "monitor"
+	channels := make(map[int64]bool)
+	if monitorPicker {
+		for _, item := range p {
+			if item.Kind == "channel" {
+				channels[item.ID] = true
+			}
+		}
+	}
 	result := make([]map[string]any, 0, len(p))
 	for _, item := range p {
 		if r.URL.Query().Get("channels") == "1" && !item.Broadcast {
 			continue
 		}
+		if monitorPicker && item.Kind == "chat" && item.migratedTo != 0 && channels[item.migratedTo] {
+			continue
+		}
 		result = append(result, map[string]any{
 			"key": item.key(), "title": item.Title, "kind": item.Kind, "broadcast": item.Broadcast,
+			"migrated": item.migratedTo != 0,
 		})
 	}
 	respond(w, 200, result)

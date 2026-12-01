@@ -177,6 +177,54 @@ func TestDefaultDestinationCannotBeRemoved(t *testing.T) {
 	}
 }
 
+type migratedDialogSource struct {
+	demoSource
+	peers []Peer
+}
+
+func (s migratedDialogSource) dialogs(context.Context) ([]Peer, error) { return s.peers, nil }
+
+func TestMigratedDialogsStayAvailableForHistory(t *testing.T) {
+	source := migratedDialogSource{peers: []Peer{
+		{Kind: "chat", ID: 10, Title: "收藏2", migratedTo: 20},
+		{Kind: "channel", ID: 20, Title: "收藏2"},
+		{Kind: "chat", ID: 11, Title: "收藏2"},
+		{Kind: "chat", ID: 12, Title: "Old group", migratedTo: 30},
+	}}
+	d := dashboard{worker: &worker{source: source}}
+	list := func(path string) map[string]bool {
+		t.Helper()
+		reply := httptest.NewRecorder()
+		d.dialogs(reply, httptest.NewRequest("GET", path, nil))
+		var rows []struct {
+			Key      string
+			Migrated bool
+		}
+		if reply.Code != http.StatusOK {
+			t.Fatalf("unexpected status: %d", reply.Code)
+		}
+		if err := json.Unmarshal(reply.Body.Bytes(), &rows); err != nil {
+			t.Fatal(err)
+		}
+		got := make(map[string]bool, len(rows))
+		for _, row := range rows {
+			got[row.Key] = row.Migrated
+		}
+		return got
+	}
+	history := list("/manage/dialogs")
+	if len(history) != 4 || !history["chat:10"] || history["chat:11"] {
+		t.Fatalf("unexpected history picker: %v", history)
+	}
+	auto := list("/manage/dialogs?picker=monitor")
+	if _, found := auto["chat:10"]; found || len(auto) != 3 {
+		t.Fatalf("unexpected automatic-download picker: %v", auto)
+	}
+	if _, found := auto["chat:11"]; !found || !auto["chat:12"] {
+		t.Fatalf("same-name or unresolved group disappeared: %v", auto)
+	}
+}
+
 func TestLinkParsing(t *testing.T) {
 	tests := []struct {
 		Raw, Ref string

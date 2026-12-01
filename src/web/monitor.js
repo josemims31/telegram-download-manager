@@ -116,7 +116,7 @@
     add.addEventListener('click', async () => {
         add.disabled = true;
         try {
-            const items = await request('/manage/dialogs');
+            const items = await request('/manage/dialogs?picker=monitor');
             if (!available()) return;
             const picked = new Set(Array.from(list.querySelectorAll('.monitor-row'), el => el.dataset.key));
             const search = $('monitor-search');
