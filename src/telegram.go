@@ -51,8 +51,9 @@ type HistoryPage struct {
 }
 
 type AccountState struct {
-	Label, Step string
-	ID          int64 `json:"-"`
+	Label, Step  string
+	PasswordHint string `json:",omitempty"`
+	ID           int64  `json:"-"`
 }
 
 type telegramSource interface {
@@ -315,7 +316,11 @@ func (a *account) state() AccountState {
 	if a.client == nil && a.profile.Step == "ready" {
 		return AccountState{Label: a.profile.Label, Step: "offline", ID: a.profile.ID}
 	}
-	return a.profile
+	profile := a.profile
+	if profile.Step == "password" && time.Now().After(a.expires) {
+		profile.PasswordHint = ""
+	}
+	return profile
 }
 func (a *account) acquire(ctx context.Context) (*gotd.Client, func(), error) {
 	select {
@@ -365,7 +370,11 @@ func (a *account) login(ctx context.Context, step, value string) error {
 	a.mu.RLock()
 	current, phone, hash, expires := a.profile.Step, a.phone, a.codeHash, a.expires
 	a.mu.RUnlock()
-	setStep := func(step string) { a.mu.Lock(); a.profile.Step = step; a.mu.Unlock() }
+	setStep := func(step, hint string) {
+		a.mu.Lock()
+		a.profile.Step, a.profile.PasswordHint = step, hint
+		a.mu.Unlock()
+	}
 	switch step {
 	case "phone":
 		if current == "ready" {
@@ -382,7 +391,7 @@ func (a *account) login(ctx context.Context, step, value string) error {
 		case *tg.AuthSentCode:
 			a.mu.Lock()
 			a.phone, a.codeHash, a.expires = value, response.PhoneCodeHash, time.Now().Add(5*time.Minute)
-			a.profile.Step = "code"
+			a.profile.Step, a.profile.PasswordHint = "code", ""
 			a.mu.Unlock()
 		case *tg.AuthSentCodeSuccess:
 			a.refreshAuth(ctx, c)
@@ -391,7 +400,7 @@ func (a *account) login(ctx context.Context, step, value string) error {
 		}
 	case "code":
 		if current != "code" || time.Now().After(expires) {
-			setStep("")
+			setStep("", "")
 			return errors.New("验证码已过期，请重新发送")
 		}
 		if !codeRE.MatchString(value) {
@@ -399,7 +408,14 @@ func (a *account) login(ctx context.Context, step, value string) error {
 		}
 		_, err := c.Auth().SignIn(ctx, phone, value, hash)
 		if errors.Is(err, auth.ErrPasswordAuthNeeded) {
-			setStep("password")
+			hintCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			password, hintErr := c.API().AccountGetPassword(hintCtx)
+			cancel()
+			var hint string
+			if hintErr == nil {
+				hint, _ = password.GetHint()
+			}
+			setStep("password", hint)
 			return nil
 		}
 		if err != nil {
@@ -408,7 +424,7 @@ func (a *account) login(ctx context.Context, step, value string) error {
 		a.refreshAuth(ctx, c)
 	case "password":
 		if current != "password" || time.Now().After(expires) {
-			setStep("")
+			setStep("", "")
 			return errors.New("登录流程已过期")
 		}
 		if _, err := c.Auth().Password(ctx, value); err != nil {
@@ -427,7 +443,7 @@ func (a *account) login(ctx context.Context, step, value string) error {
 		if current == "ready" {
 			return nil
 		}
-		setStep("")
+		setStep("", "")
 	default:
 		return os.ErrInvalid
 	}

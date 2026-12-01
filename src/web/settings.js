@@ -17,9 +17,13 @@
     }
 
     function addRow(item) {
-        const box = element('fieldset', undefined, 'destination-row');
+        const box = element('div', undefined, 'destination-row');
         box.dataset.id = item.ID || 'dir-' + crypto.getRandomValues(new Uint32Array(2)).join('-');
+        const editor = element('fieldset', undefined, 'destination-editor');
+        editor.id = 'destination-editor-' + box.dataset.id;
+        editor.hidden = !!item.ID;
         const name = createField('名称', 'name', item.Name);
+        const nameInput = name.querySelector('input');
         const type = element('label', t('类型'));
         const list = element('select');
         list.name = 'kind';
@@ -56,11 +60,42 @@
         list.addEventListener('change', syncType);
         const fields = element('div', undefined, 'fields');
         fields.append(name, type);
-        const actions = element('div', undefined, 'settings-buttons');
-        actions.append(pick, button(t('移除此目录'), () => box.remove(), 'danger'));
-        box.append(fields, path, remote, plain, actions);
+        const editorActions = element('div', undefined, 'settings-buttons');
+        editorActions.append(pick);
+        editor.append(fields, path, remote, plain, editorActions);
+
+        const summary = element('div', undefined, 'destination-summary');
+        const details = element('div', undefined, 'destination-details');
+        const title = element('strong');
+        const location = element('span', undefined, 'muted');
+        details.append(title, location);
+        function updateSummary() {
+            title.textContent = nameInput.value.trim() || t('新目录');
+            location.textContent = [t(typeLabel[list.value]), pathInput.value.trim()].filter(Boolean).join(' · ');
+        }
+        const actions = element('div', undefined, 'destination-actions');
+        const edit = button('', () => {
+            editor.hidden = !editor.hidden;
+            updateEditButton();
+            if (!editor.hidden) nameInput.focus();
+        });
+        edit.setAttribute('aria-controls', editor.id);
+        function updateEditButton() {
+            edit.textContent = t(editor.hidden ? '编辑' : '收起');
+            edit.setAttribute('aria-expanded', String(!editor.hidden));
+        }
+        const remove = button(t('移除此目录'), () => box.remove(), 'danger');
+        remove.disabled = !!item.Protected;
+        if (remove.disabled) remove.title = t('默认保存目录不可移除');
+        actions.append(edit, remove);
+        summary.append(details, actions);
+        box.append(summary, editor);
         $('destination-settings-list').append(box);
+        editor.addEventListener('input', updateSummary);
+        updateSummary();
+        updateEditButton();
         syncType();
+        if (!item.ID) nameInput.focus();
     }
 
     async function paintFolders(path) {
@@ -88,7 +123,10 @@
     $('local-picker-up').onclick = () => paintFolders(pickerStack.pop() || '');
     $('local-picker-close').onclick = () => $('local-path-picker').close();
     $('local-picker-select').onclick = () => {
-        if (pickerField && pickerPath) pickerField.value = pickerPath;
+        if (pickerField && pickerPath) {
+            pickerField.value = pickerPath;
+            pickerField.dispatchEvent(new Event('input', { bubbles: true }));
+        }
         $('local-path-picker').close();
     };
 

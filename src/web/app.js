@@ -104,6 +104,9 @@ function syncAccount(account) {
         password: '此账号已启用两步验证，请输入 Telegram 密码。',
     };
     $('telegram-account').textContent = t(descriptions[account.Step] || '用你的 Telegram 账号登录。');
+    const hint = $('telegram-password-hint');
+    hint.hidden = account.Step !== 'password' || !account.PasswordHint;
+    hint.textContent = hint.hidden ? '' : t('密码提示：{hint}', { hint: account.PasswordHint });
     $('telegram-setup').hidden = account.Step !== 'config' && !session.demo;
     $('telegram-login').hidden = session.demo || ['ready', 'config', 'offline'].includes(account.Step);
     $('telegram-reset').hidden = session.demo || !['code', 'password'].includes(account.Step);
@@ -302,9 +305,13 @@ setInterval(refreshQueue, 1300);
 
 async function refreshAccount() {
     if (!session || activePage !== 'account') return;
+    const previous = session.account;
     try {
         const result = await request('/manage/account');
-        if (session && (result.Step !== session.account.Step || result.Label !== session.account.Label)) syncAccount(result);
+        if (session?.account === previous &&
+            (result.Step !== previous.Step || result.Label !== previous.Label || result.PasswordHint !== previous.PasswordHint)) {
+            syncAccount(result);
+        }
     } catch (e) { if (session) notice(e.message, true); }
 }
 setInterval(refreshAccount, 5000);

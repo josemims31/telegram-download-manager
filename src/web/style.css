@@ -23,7 +23,12 @@
 .settings-buttons { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
 .settings-buttons .primary { margin-top: 0; }
 .destination-row { border: 1px solid var(--line); padding: 10px; border-radius: 7px; margin: 10px 0; }
-.destination-row > label { display: block; margin-top: 10px; }
+.destination-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.destination-details { min-width: 0; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.destination-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+.destination-actions button:disabled { color: var(--muted); }
+.destination-editor { border: 0; margin: 10px 0 0; padding: 10px 0 0; border-top: 1px solid var(--line); min-width: 0; }
+.destination-editor > label { display: block; margin-top: 10px; }
 .destination-row .fields { margin-top: 0; }
 .destination-row .allow-http { display: flex; gap: 8px; align-items: center; }
 #chat-picker, #local-path-picker { width: min(560px, calc(100% - 25px)); }

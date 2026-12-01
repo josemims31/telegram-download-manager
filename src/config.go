@@ -24,6 +24,8 @@ type Config struct {
 	AllowedClients []string
 	Destinations   []Destination
 	Updates        UpdateConfig
+
+	defaultDestinationID string
 }
 
 type TelegramConfig struct {
@@ -99,10 +101,15 @@ func loadConfig(filename string, demo bool) (Config, error) {
 	for i, name := range cfg.LocalRoots {
 		cfg.LocalRoots[i] = resolve(name)
 	}
+	defaultPath := filepath.Join(base, "..", "data", "downloads")
+	var configuredDefaultID string
 	for i := range cfg.Destinations {
 		d := &cfg.Destinations[i]
 		if d.Type == "local" && d.Path != "" {
 			d.Path = resolve(d.Path)
+			if d.Path == defaultPath {
+				configuredDefaultID = d.ID
+			}
 		}
 	}
 	if len(cfg.LocalRoots) == 0 {
@@ -122,6 +129,15 @@ func loadConfig(filename string, demo bool) (Config, error) {
 	}
 	if err := loadWebSettings(&cfg); err != nil {
 		return cfg, err
+	}
+	for _, d := range cfg.Destinations {
+		if d.Type == "local" && d.Path == defaultPath {
+			cfg.defaultDestinationID = d.ID
+			break
+		}
+		if d.ID == configuredDefaultID {
+			cfg.defaultDestinationID = d.ID
+		}
 	}
 	return cfg, validateConfig(cfg)
 }

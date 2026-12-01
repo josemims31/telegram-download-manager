@@ -21,6 +21,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gotd/td/bin"
+	gotd "github.com/gotd/td/telegram"
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 	"golang.org/x/net/webdav"
 )
 
@@ -87,6 +91,89 @@ func TestConfigListenAddress(t *testing.T) {
 				t.Fatalf("listen = %q, want %q", cfg.Listen, test.want)
 			}
 		})
+	}
+}
+
+func TestTelegramPasswordHint(t *testing.T) {
+	for _, test := range []struct {
+		name, hint string
+		err        error
+	}{
+		{name: "configured", hint: "Remember the pet name"},
+		{name: "unavailable", err: context.DeadlineExceeded},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			invoke := gotd.MiddlewareFunc(func(tg.Invoker) gotd.InvokeFunc {
+				return func(_ context.Context, input bin.Encoder, result bin.Decoder) error {
+					switch input.(type) {
+					case *tg.AuthSignInRequest:
+						return tgerr.New(401, "SESSION_PASSWORD_NEEDED")
+					case *tg.AccountGetPasswordRequest:
+						if test.err != nil {
+							return test.err
+						}
+						result.(*tg.AccountPassword).SetHint(test.hint)
+						return nil
+					default:
+						t.Fatalf("unexpected Telegram request %T", input)
+						return nil
+					}
+				}
+			})
+			a := &account{
+				client:  gotd.NewClient(1, "fixture", gotd.Options{Middlewares: []gotd.Middleware{invoke}}),
+				gate:    make(chan struct{}, 1),
+				profile: AccountState{Step: "code"},
+				expires: time.Now().Add(time.Minute),
+			}
+			if err := a.login(context.Background(), "code", "12345"); err != nil {
+				t.Fatal(err)
+			}
+			if state := a.state(); state.Step != "password" || state.PasswordHint != test.hint {
+				t.Fatalf("unexpected password challenge: %+v", state)
+			}
+			if err := a.login(context.Background(), "reset", ""); err != nil {
+				t.Fatal(err)
+			}
+			if state := a.state(); state.Step != "" || state.PasswordHint != "" {
+				t.Fatalf("challenge was not cleared: %+v", state)
+			}
+		})
+	}
+}
+
+func TestDefaultDestinationCannotBeRemoved(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	if err := os.Mkdir(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	filename := filepath.Join(configDir, "config.json")
+	if err := os.WriteFile(filename, []byte(`{"webPassword":"long-fixture-password","destinations":[
+		{"id":"local","name":"Default","type":"local","path":"../data/downloads"},
+		{"id":"extra","name":"Extra","type":"local","path":"../extra"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(filename, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := dashboard{cfg: cfg}
+	list := httptest.NewRecorder()
+	d.getSettings(list, httptest.NewRequest("GET", "/manage/settings", nil))
+	var settings struct{ Destinations []destinationSetting }
+	if err := json.Unmarshal(list.Body.Bytes(), &settings); err != nil {
+		t.Fatal(err)
+	}
+	if len(settings.Destinations) != 2 || !settings.Destinations[0].Protected || settings.Destinations[1].Protected {
+		t.Fatalf("unexpected destination protections: %+v", settings.Destinations)
+	}
+	remove := httptest.NewRequest("PUT", "/manage/settings", strings.NewReader(`{"Destinations":[]}`))
+	remove.Header.Set("Content-Type", "application/json")
+	reply := httptest.NewRecorder()
+	d.putSettings(reply, remove)
+	if reply.Code != http.StatusBadRequest || !strings.Contains(reply.Body.String(), "默认保存目录不可移除") {
+		t.Fatalf("expected protected destination error: %d %s", reply.Code, reply.Body.String())
 	}
 }
 

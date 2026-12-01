@@ -21,6 +21,7 @@ type savedSettings struct {
 type destinationSetting struct {
 	Destination
 	HasPassword bool
+	Protected   bool
 }
 
 func loadWebSettings(cfg *Config) error {
@@ -44,7 +45,9 @@ func (d *dashboard) getSettings(w http.ResponseWriter, r *http.Request) {
 	for _, item := range d.cfg.Destinations {
 		has := item.Password != ""
 		item.Password = ""
-		destinations = append(destinations, destinationSetting{item, has})
+		destinations = append(destinations, destinationSetting{
+			Destination: item, HasPassword: has, Protected: item.ID == d.cfg.defaultDestinationID,
+		})
 	}
 	prerequisites := installPrerequisites(d.cfg)
 	respond(w, 200, map[string]any{"apiID": d.cfg.Telegram.APIID, "hasAPIHash": d.cfg.Telegram.APIHash != "",
@@ -131,6 +134,12 @@ func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if form.Destinations != nil {
 		dests := slices.Clone(*form.Destinations)
+		if id := cfg.defaultDestinationID; id != "" && !slices.ContainsFunc(dests, func(item Destination) bool {
+			return item.ID == id
+		}) {
+			problem(w, 400, errors.New("默认保存目录不可移除"))
+			return
+		}
 		for i := range dests {
 			t := &dests[i]
 			t.Path, t.Name = strings.TrimSpace(t.Path), strings.TrimSpace(t.Name)

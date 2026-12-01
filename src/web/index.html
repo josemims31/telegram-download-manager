@@ -124,7 +124,8 @@
             <a href="#settings" id="telegram-setup">设置 Telegram API</a>
             <form id="telegram-login" hidden>
               <label id="telegram-label" for="telegram-value"></label>
-              <input id="telegram-value" name="value" required autocomplete="off">
+              <input id="telegram-value" name="value" required autocomplete="off" aria-describedby="telegram-password-hint">
+              <p id="telegram-password-hint" class="muted" hidden></p>
               <button id="telegram-submit" class="primary" type="submit">继续</button>
             </form>
             <div class="account-actions">
