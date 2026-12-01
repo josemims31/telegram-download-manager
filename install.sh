@@ -8,8 +8,9 @@ unit=/etc/systemd/system/$service
 service_user=telegram-download-manager
 receipt=$project/.installed
 repository=josemims31/telegram-download-manager
-version=v0.1.3
+version=v0.1.4
 public_key=dqBBeCTFk4hiH8kUYc/Bgfm609x0JGJmiils4NvmTpA=
+usage='Usage: sudo bash install.sh [install [--lan] | uninstall]'
 
 fail() {
     printf '%s\n' "$1" >&2
@@ -17,11 +18,18 @@ fail() {
 }
 
 case "${1:-install}" in
-    install|uninstall) action=${1:-install} ;;
-    -h|--help) printf 'Usage: sudo bash install.sh [install|uninstall]\n'; exit ;;
-    *) fail 'Usage: sudo bash install.sh [install|uninstall]' ;;
+    install)
+        action=install
+        [[ $# -le 1 || ( $# -eq 2 && $2 == --lan ) ]] || fail "$usage"
+        ;;
+    uninstall)
+        action=uninstall
+        [[ $# -eq 1 ]] || fail "$usage"
+        ;;
+    -h|--help) printf '%s\n' "$usage"; exit ;;
+    *) fail "$usage" ;;
 esac
-[[ $# -le 1 ]] || fail 'Usage: sudo bash install.sh [install|uninstall]'
+enable_lan=${2:-}
 [[ $EUID -eq 0 ]] || fail 'Run this script with sudo or as root.'
 for command in systemctl realpath findmnt flock; do
     command -v "$command" >/dev/null || fail "Required command: $command"
@@ -92,7 +100,9 @@ download "$release/tdm-linux-amd64" "$stage/tdm" 134217728
 
 source="https://raw.githubusercontent.com/$repository/$version"
 download "$source/config/config.example.json" "$stage/config.example.json" 65536
-python3 - "$stage" "$version" "$repository" "$public_key" <<'PY'
+config_file=$project/config/config.json
+[[ ! -L $config_file ]] || fail 'The configuration file must not be a symbolic link.'
+python3 - "$stage" "$version" "$repository" "$public_key" "$config_file" "$enable_lan" <<'PY'
 import hashlib
 import json
 import secrets
@@ -114,6 +124,17 @@ config = json.loads((stage / "config.example.json").read_text(encoding="utf-8"))
 config["webPassword"] = secrets.token_urlsafe(24)
 config["updates"] = {"mode": "manual", "repository": sys.argv[3], "publicKey": sys.argv[4]}
 (stage / "config.json").write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+current = Path(sys.argv[5])
+if sys.argv[6] == "--lan" and current.exists():
+    config = json.loads(current.read_text(encoding="utf-8"))
+    listen_key = next((key for key in reversed(config) if key.lower() == "listen"), "listen")
+    if config.get(listen_key) != "0.0.0.0:10007":
+        config[listen_key] = "0.0.0.0:10007"
+        updated = (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        if len(updated) > 65536:
+            sys.exit("The updated configuration exceeds 64 KiB.")
+        (stage / "config.lan.json").write_bytes(updated)
 PY
 
 if [[ -f $project/.service-user ]]; then
@@ -130,9 +151,14 @@ install -d -o root -g "$service_user" -m 0750 "$project/config"
 install -d -o "$service_user" -g "$service_user" -m 0700 "$project/data"
 install -m 0644 "$stage/config.example.json" "$project/config/config.example.json"
 first_install=0
-if [[ ! -e $project/config/config.json ]]; then
-    install -o "$service_user" -g "$service_user" -m 0600 "$stage/config.json" "$project/config/config.json"
+if [[ ! -e $config_file ]]; then
+    install -o "$service_user" -g "$service_user" -m 0600 "$stage/config.json" "$config_file"
     first_install=1
+elif [[ -f $stage/config.lan.json ]]; then
+    cp -p -- "$config_file" "$stage/config.previous.json"
+    chown --reference="$config_file" "$stage/config.lan.json"
+    chmod --reference="$config_file" "$stage/config.lan.json"
+    mv -fT -- "$stage/config.lan.json" "$config_file"
 fi
 if [[ ! ${BASH_SOURCE[0]} -ef $project/install.sh ]]; then
     install -m 0755 "${BASH_SOURCE[0]}" "$project/install.sh"
@@ -172,19 +198,30 @@ EOF
 install -m 0644 "$stage/$service" "$unit"
 systemctl daemon-reload
 systemctl enable "$service"
-systemctl restart "$service"
-if (( first_install )); then
+start_failed() {
+    if [[ -f $stage/config.previous.json ]]; then
+        mv -fT -- "$stage/config.previous.json" "$config_file"
+        systemctl restart "$service" || fail 'The previous configuration was restored, but the service could not restart.'
+    fi
+    fail "$1"
+}
+systemctl restart "$service" || start_failed 'The service could not restart. Use journalctl to inspect the service.'
+if (( first_install )) || [[ $enable_lan == --lan ]]; then
     for attempt in {1..30}; do
-        if curl --fail --silent --noproxy '*' --max-time 1 http://127.0.0.1:10007/health >/dev/null; then
+        if status=$(curl --silent --noproxy '*' --max-time 1 --output /dev/null --write-out '%{http_code}' http://127.0.0.1:10007/health) &&
+            [[ $status == 200 || $status == 403 ]]; then
             break
         fi
-        (( attempt < 30 )) || fail 'The service health check failed. Use journalctl to inspect the service.'
+        (( attempt < 30 )) || start_failed 'The service health check failed. Use journalctl to inspect the service.'
         sleep 1
     done
 fi
-systemctl is-active --quiet "$service"
+systemctl is-active --quiet "$service" || start_failed 'The service is inactive. Use journalctl to inspect the service.'
 printf 'Telegram Download Manager %s is installed in %s.\n' "$version" "$project"
+if (( first_install )) || [[ $enable_lan == --lan ]]; then
+    printf 'Web dashboard: http://<server-ip>:10007/\n'
+fi
 if (( first_install )); then
-    printf 'Web dashboard: http://127.0.0.1:10007/\nAdmin password: '
-    python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["webPassword"])' "$project/config/config.json"
+    printf 'Admin password: '
+    python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["webPassword"])' "$config_file"
 fi

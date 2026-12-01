@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-通过 Web 后台登录 Telegram 并下载当前账号有权访问的消息附件。默认监听 `127.0.0.1:10007`，后台支持简体中文和 English。
+通过 Web 后台登录 Telegram 并下载当前账号有权访问的消息附件。一键安装默认监听 `0.0.0.0:10007`，后台支持简体中文和 English。
 
 ## 功能
 
@@ -31,7 +31,7 @@
 
 | 设置 | 含义 |
 |---|---|
-| `listen` | 默认 `127.0.0.1:10007`。在 HTTPS 反代后运行时建议仍监听回环，设 `secureCookies: true` 并保留原始 Host。 |
+| `listen` | 配置模板使用 `0.0.0.0:10007`。在 HTTPS 反代后运行时，可设为 `127.0.0.1:10007`，并启用 `secureCookies: true`、保留原始 Host。 |
 | `telegram` | 可预填 `apiID` 和 `apiHash`，也可启动后进入「设置 → Telegram API」填写，然后在「Telegram 账号」登录。 |
 | `destinations` | 在配置文件初始化，也可在「设置 → 保存目录」添加、编辑或选择本机已有目录。添加任务时可勾选多个。已入队后请保持目标 ID 和路径一致。 |
 | `localRoots` | 网页允许选择的本地根目录。留空时使用配置文件中的本地下载目录。 |
@@ -56,13 +56,15 @@ SMB 使用原生签名连接，目标共享及子目录应已存在。WebDAV 需
 
 ```sh
 installer=$(mktemp)
-curl -fsSL https://raw.githubusercontent.com/josemims31/telegram-download-manager/main/install.sh -o "$installer" && sudo bash "$installer"
+curl -fsSL https://raw.githubusercontent.com/josemims31/telegram-download-manager/main/install.sh -o "$installer" && sudo bash "$installer" install --lan
 rm -f "$installer"
 ```
 
 适用于 Linux x86-64，需要 systemd、curl、OpenSSL 3 和 Python 3。脚本验证签名安装包，将项目安装到 `/opt/telegram-download-manager`，然后启动服务并设置开机自启。首次安装会显示自动生成的后台密码。已下载源码时，可在项目根目录直接执行 `sudo bash install.sh`。
 
-默认后台地址为 `http://127.0.0.1:10007/`。从另一台电脑访问时，可以执行 `ssh -L 10007:127.0.0.1:10007 user@server`，再在本机打开该地址。需要调整监听地址、端口或密码时，编辑 `/opt/telegram-download-manager/config/config.json` 后执行 `sudo systemctl restart telegram-download-manager`。
+安装后从局域网打开 `http://<服务器IP>:10007/`。已有安装可直接重跑上面的命令，`--lan` 会将现有配置的 `listen` 更新为 `0.0.0.0:10007`，保留密码、登录会话和下载文件。若要保留自定义监听地址，运行安装脚本时省略 `--lan`。
+
+需要调整监听地址、端口或密码时，编辑 `/opt/telegram-download-manager/config/config.json` 后执行 `sudo systemctl restart telegram-download-manager`。
 
 | 目录或文件 | 用途 |
 |---|---|

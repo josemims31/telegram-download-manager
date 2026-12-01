@@ -1,5 +1,5 @@
 {
-  "listen": "127.0.0.1:10007",
+  "listen": "0.0.0.0:10007",
   "webPassword": "替换为专用的长密码",
   "secureCookies": false,
   "stateDir": "../data/state",

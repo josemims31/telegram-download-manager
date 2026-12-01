@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-var version = "v0.1.3"
+var version = "v0.1.4"
 
 const updateExit = 75
 const maxBinarySize = 128 << 20
