@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-Sign in to Telegram from the web dashboard and download message attachments your account can access. A fresh installation listens on `0.0.0.0:10007`. The dashboard supports Simplified Chinese and English.
+Sign in to Telegram from the web dashboard and download message attachments your account can access. The service listens on `0.0.0.0:10007` by default. The dashboard supports Simplified Chinese and English.
 
 ## Features
 
@@ -31,13 +31,13 @@ Sign in with your own API ID and hash. The service uses Telegram's documented MT
 
 ```sh
 installer=$(mktemp)
-curl -fsSL https://raw.githubusercontent.com/josemims31/telegram-download-manager/main/install.sh -o "$installer" && sudo bash "$installer" install --lan
+curl -fsSL https://raw.githubusercontent.com/josemims31/telegram-download-manager/main/install.sh -o "$installer" && sudo bash "$installer"
 rm -f "$installer"
 ```
 
 The installer requires Linux x86-64 with systemd, curl, OpenSSL 3, and Python 3. It verifies the signed release, installs it in `/opt/telegram-download-manager`, starts the service, and enables it at boot. The first installation prints the generated admin password. From a source checkout you can run `sudo bash install.sh`.
 
-After installation, open `http://<server-ip>:10007/` from your local network.
+After installation, open `http://<server-ip>:10007/`.
 
 ## Startup
 
@@ -84,7 +84,7 @@ The installer creates `config/config.json` from the [configuration template](con
 
 | Setting | Description |
 |---|---|
-| `listen` | The template uses `0.0.0.0:10007`. Behind an HTTPS reverse proxy, you can use `127.0.0.1:10007`, set `secureCookies: true`, and forward the original Host header. |
+| `listen` | Defaults to `0.0.0.0:10007`. You can change the address and port. Behind an HTTPS reverse proxy, you can use `127.0.0.1:10007`, set `secureCookies: true`, and forward the original Host header. |
 | `telegram` | Set `apiID` and `apiHash` here or under **Settings → Telegram API**, then sign in under **Telegram account**. |
 | `destinations` | Set initial destinations here or manage them under **Settings → Download destinations**. Keep destination IDs and paths stable after adding tasks to the queue. |
 | `localRoots` | Local roots available in the web folder picker. When empty, the picker uses the configured local download directories. |

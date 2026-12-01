@@ -44,7 +44,7 @@ type UpdateConfig struct {
 var shortID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
 var repoID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,38}/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$`)
 
-func loadConfig(filename string) (Config, error) {
+func loadConfig(filename string, demo bool) (Config, error) {
 	var cfg Config
 	f, err := os.Open(filename)
 	if err != nil {
@@ -70,7 +70,10 @@ func loadConfig(filename string) (Config, error) {
 		return cfg, errors.New("配置只能包含一个 JSON 对象")
 	}
 	if cfg.Listen == "" {
-		cfg.Listen = "127.0.0.1:10007"
+		cfg.Listen = "0.0.0.0:10007"
+		if demo {
+			cfg.Listen = "127.0.0.1:10007"
+		}
 	}
 	host, port, err := net.SplitHostPort(cfg.Listen)
 	if err != nil || host == "" || port == "" {

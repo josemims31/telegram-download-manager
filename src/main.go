@@ -47,7 +47,7 @@ func run(args []string) int {
 		log.Print(err)
 		return 2
 	}
-	cfg, err := loadConfig(configPath)
+	cfg, err := loadConfig(configPath, *demo)
 	if err != nil {
 		log.Print(err)
 		return 2
@@ -75,7 +75,7 @@ func run(args []string) int {
 		if code != reloadExit || ctx.Err() != nil {
 			return code
 		}
-		cfg, err = loadConfig(configPath)
+		cfg, err = loadConfig(configPath, *demo)
 		if err != nil {
 			log.Print(err)
 			return 1

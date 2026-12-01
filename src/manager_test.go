@@ -63,6 +63,33 @@ func launchWorker(t *testing.T, w *worker) {
 	t.Cleanup(func() { cancel(); <-done })
 }
 
+func TestConfigListenAddress(t *testing.T) {
+	for _, test := range []struct {
+		name, listen, want string
+		demo               bool
+	}{
+		{name: "default", want: "0.0.0.0:10007"},
+		{name: "demo default", demo: true, want: "127.0.0.1:10007"},
+		{name: "custom port", listen: "0.0.0.0:12007", want: "0.0.0.0:12007"},
+		{name: "explicit loopback", listen: "127.0.0.1:10007", want: "127.0.0.1:10007"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			filename := filepath.Join(t.TempDir(), "config.json")
+			config := fmt.Sprintf(`{"listen":%q,"webPassword":"long-fixture-password","destinations":[{"id":"local","name":"Downloads","type":"local","path":"./downloads"}]}`, test.listen)
+			if err := os.WriteFile(filename, []byte(config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := loadConfig(filename, test.demo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Listen != test.want {
+				t.Fatalf("listen = %q, want %q", cfg.Listen, test.want)
+			}
+		})
+	}
+}
+
 func TestLinkParsing(t *testing.T) {
 	tests := []struct {
 		Raw, Ref string
