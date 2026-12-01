@@ -135,14 +135,15 @@
             </div>
           </div>
           <div id="channel-monitors" class="panel input-panel settings-card" hidden>
-            <h2>自动下载频道</h2>
+            <h2>自动下载会话</h2>
             <div id="monitor-list"></div>
-            <div class="settings-buttons"><button id="add-monitor" type="button">添加频道</button></div>
+            <div class="settings-buttons"><button id="add-monitor" type="button">添加会话</button></div>
           </div>
           <dialog id="monitor-picker" aria-labelledby="monitor-picker-heading">
-            <h2 id="monitor-picker-heading">选择频道</h2>
-            <label for="monitor-search" class="sr-only">查找频道</label>
-            <input id="monitor-search" type="search" placeholder="按名称或 ID 搜索">
+            <h2 id="monitor-picker-heading">选择会话</h2>
+            <label for="monitor-search" class="sr-only">查找会话</label>
+            <input id="monitor-search" type="search" placeholder="搜索名称，或输入 @用户名或公开链接">
+            <button id="monitor-use-link" type="button" hidden>添加这个用户名或链接</button>
             <div id="monitor-options"></div>
             <form method="dialog" class="dialog-buttons"><button>关闭</button></form>
           </dialog>

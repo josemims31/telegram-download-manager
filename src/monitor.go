@@ -7,13 +7,14 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
 
 const monitorPageSize = 40
+const monitorProtected = "受保护的附件会被跳过"
 
 type monitorOptions struct {
 	Peer        Peer
@@ -39,8 +40,16 @@ func readMonitor(row scanner) (channelMonitor, error) {
 	return m, json.Unmarshal(options, &m.monitorOptions)
 }
 
-func (q *queue) monitor(ctx context.Context, owner, channel int64) (channelMonitor, error) {
-	return readMonitor(q.db.QueryRowContext(ctx, "SELECT "+monitorColumns+" FROM channel_monitors WHERE owner=? AND channel=?", owner, channel))
+func monitorStorageKey(p Peer) any {
+	// Keep the integer keys created by v0.1.7. Other peer types use distinct text keys.
+	if p.Kind == "channel" {
+		return p.ID
+	}
+	return p.key()
+}
+
+func (q *queue) monitor(ctx context.Context, owner int64, peer Peer) (channelMonitor, error) {
+	return readMonitor(q.db.QueryRowContext(ctx, "SELECT "+monitorColumns+" FROM channel_monitors WHERE owner=? AND channel=?", owner, monitorStorageKey(peer)))
 }
 
 func (q *queue) monitors(ctx context.Context, owner int64) ([]channelMonitor, error) {
@@ -68,10 +77,10 @@ func (q *queue) putMonitor(ctx context.Context, m channelMonitor, expected strin
 	var r sql.Result
 	if expected == "" {
 		r, err = q.db.ExecContext(ctx, `INSERT INTO channel_monitors(owner,channel,revision,options,cursor) VALUES(?,?,?,?,?)
-			ON CONFLICT(owner,channel) DO NOTHING`, m.Owner, m.Peer.ID, m.Revision, string(options), m.Cursor)
+			ON CONFLICT(owner,channel) DO NOTHING`, m.Owner, monitorStorageKey(m.Peer), m.Revision, string(options), m.Cursor)
 	} else {
 		r, err = q.db.ExecContext(ctx, `UPDATE channel_monitors SET revision=?,options=?,last_error=''
-			WHERE owner=? AND channel=? AND revision=?`, m.Revision, string(options), m.Owner, m.Peer.ID, expected)
+			WHERE owner=? AND channel=? AND revision=?`, m.Revision, string(options), m.Owner, monitorStorageKey(m.Peer), expected)
 	}
 	if err != nil {
 		return false, err
@@ -86,9 +95,9 @@ func (q *queue) advanceMonitor(ctx context.Context, old, next channelMonitor, ta
 		return false, err
 	}
 	defer tx.Rollback()
-	r, err := tx.ExecContext(ctx, `UPDATE channel_monitors SET cursor=?,offset=?,highest=?,last_error=''
+	r, err := tx.ExecContext(ctx, `UPDATE channel_monitors SET cursor=?,offset=?,highest=?,last_error=?
 		WHERE owner=? AND channel=? AND revision=? AND cursor=? AND offset=?`,
-		next.Cursor, next.Offset, next.Highest, old.Owner, old.Peer.ID, old.Revision, old.Cursor, old.Offset)
+		next.Cursor, next.Offset, next.Highest, next.LastError, old.Owner, monitorStorageKey(old.Peer), old.Revision, old.Cursor, old.Offset)
 	if err != nil {
 		return false, err
 	}
@@ -128,7 +137,7 @@ func (w *worker) monitorLoop(ctx context.Context) {
 				}
 				if err != nil && err.Error() != rule.LastError {
 					if _, writeErr := w.queue.db.ExecContext(ctx, `UPDATE channel_monitors SET last_error=?
-						WHERE owner=? AND channel=? AND revision=?`, err.Error(), rule.Owner, rule.Peer.ID, rule.Revision); writeErr != nil && ctx.Err() == nil {
+						WHERE owner=? AND channel=? AND revision=?`, err.Error(), rule.Owner, monitorStorageKey(rule.Peer), rule.Revision); writeErr != nil && ctx.Err() == nil {
 						log.Print("无法保存自动下载状态")
 					}
 				}
@@ -157,17 +166,21 @@ func (w *worker) checkMonitor(ctx context.Context, rule channelMonitor) error {
 	for range 3 {
 		op, cancel := context.WithTimeout(ctx, 15*time.Second)
 		page, err := w.source.history(op, Task{
-			Owner: rule.Owner, Peer: rule.Peer, Cursor: rule.Offset, MinID: rule.Cursor,
+			Owner: rule.Owner, Peer: rule.Peer, Cursor: rule.Offset, MinID: rule.Cursor, monitorCheck: true,
 		}, monitorPageSize)
 		cancel()
 		if err != nil {
 			return err
 		}
-		if page.Done && rule.Offset == 0 && rule.LastError == "" {
+		var status string
+		if page.Protected {
+			status = monitorProtected
+		}
+		if page.Done && rule.Offset == 0 && rule.LastError == status {
 			return nil
 		}
 		next := rule
-		next.Offset, next.Highest, next.LastError = page.Next, max(rule.Highest, page.Highest), ""
+		next.Offset, next.Highest, next.LastError = page.Next, max(rule.Highest, page.Highest), status
 		if page.Done {
 			next.Cursor, next.Offset, next.Highest = max(rule.Cursor, next.Highest), 0, 0
 		}
@@ -199,12 +212,12 @@ func (w *worker) checkMonitor(ctx context.Context, rule channelMonitor) error {
 	return nil
 }
 
-type channelMessageDeleter interface {
-	deleteChannelMessage(context.Context, int64, Peer, int) error
+type sourceMessageDeleter interface {
+	deleteSourceMessage(context.Context, int64, Peer, int) error
 }
 
 func (w *worker) cleanSourceMessage(ctx context.Context, owner int64) {
-	source, ok := w.source.(channelMessageDeleter)
+	source, ok := w.source.(sourceMessageDeleter)
 	if !ok {
 		return
 	}
@@ -217,16 +230,16 @@ func (w *worker) cleanSourceMessage(ctx context.Context, owner int64) {
 	}
 	w.monitorMu.Lock()
 	defer w.monitorMu.Unlock()
-	rule, err := w.queue.monitor(ctx, owner, task.Peer.ID)
+	rule, err := w.queue.monitor(ctx, owner, task.Peer)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return
 	}
 	status := "自动删除已取消"
 	var ready int64
 	if err == nil && rule.DeleteAfter && rule.Revision == task.DeleteRule && task.Peer == rule.Peer &&
-		task.Peer.Kind == "channel" && task.Peer.Broadcast && task.Post > 0 && w.savedToAllTargets(task) {
+		task.Post > 0 && w.savedToAllTargets(task) {
 		op, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err = source.deleteChannelMessage(op, owner, task.Peer, task.Post)
+		err = source.deleteSourceMessage(op, owner, task.Peer, task.Post)
 		cancel()
 		if ctx.Err() != nil {
 			return
@@ -264,23 +277,42 @@ func (w *worker) savedToAllTargets(task Task) bool {
 	return true
 }
 
-func monitorChannelID(ref string) int64 {
-	raw, ok := strings.CutPrefix(ref, "channel:")
-	if !ok {
-		return 0
+func monitorPeerKey(ref string) (Peer, bool) {
+	kind, raw, ok := strings.Cut(ref, ":")
+	if !ok || !slices.Contains([]string{"channel", "chat", "user", "self"}, kind) {
+		return Peer{}, false
 	}
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 {
-		return 0
+	id, err := positive(raw, 64)
+	p := Peer{Kind: kind, ID: id}
+	return p, err == nil && p.key() == ref && (kind != "self" || id == 1)
+}
+
+func publicMonitorRef(ref string) string {
+	if strings.HasPrefix(ref, "@") && userRE.MatchString(ref[1:]) {
+		return ref
 	}
-	return id
+	if peer, _, err := parseLink(ref); err == nil && strings.HasPrefix(peer, "@") {
+		return peer
+	}
+	if strings.HasPrefix(ref, "t.me/") {
+		ref = "https://" + ref
+	}
+	u, err := url.Parse(ref)
+	if err == nil && u.Scheme == "https" && u.Host == "t.me" && u.User == nil &&
+		u.RawQuery == "" && u.Fragment == "" {
+		username := strings.TrimPrefix(strings.Trim(u.Path, "/"), "s/")
+		if userRE.MatchString(username) {
+			return "@" + username
+		}
+	}
+	return ""
 }
 
 func (d *dashboard) listMonitors(w http.ResponseWriter, r *http.Request) {
 	type view struct {
-		Key, Title, Error string
-		Targets           []string
-		DeleteAfter       bool
+		Key, Title, Error, Kind string
+		Targets                 []string
+		DeleteAfter, Broadcast  bool
 	}
 	result := make([]view, 0)
 	state := d.worker.source.state()
@@ -291,7 +323,8 @@ func (d *dashboard) listMonitors(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, rule := range rules {
-			result = append(result, view{rule.Peer.key(), rule.Peer.Title, rule.LastError, rule.Targets, rule.DeleteAfter})
+			result = append(result, view{rule.Peer.key(), rule.Peer.Title, rule.LastError, rule.Peer.Kind,
+				rule.Targets, rule.DeleteAfter, rule.Peer.Broadcast})
 		}
 	}
 	respond(w, 200, result)
@@ -311,31 +344,52 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 		problem(w, 409, errLogin)
 		return
 	}
-	id := monitorChannelID(input.Key)
-	if id == 0 || !d.targetsAllowed(input.Targets) {
-		problem(w, 400, errors.New("请选择频道和至少一个保存目录"))
+	input.Key = strings.TrimSpace(input.Key)
+	if len(input.Key) > 256 || !d.targetsAllowed(input.Targets) {
+		problem(w, 400, errors.New("请选择会话和至少一个保存目录"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	q := d.worker.queue
-	rule, err := q.monitor(ctx, state.ID, id)
+	peer, knownKey := monitorPeerKey(input.Key)
+	if !knownKey {
+		ref := publicMonitorRef(input.Key)
+		if ref == "" {
+			problem(w, 400, errors.New("请选择会话或输入公开用户名或链接"))
+			return
+		}
+		var err error
+		peer, err = d.worker.source.resolve(ctx, ref)
+		if err != nil {
+			problem(w, 400, err)
+			return
+		}
+	}
+	rule, err := q.monitor(ctx, state.ID, peer)
 	if errors.Is(err, sql.ErrNoRows) {
-		p, err := d.worker.source.resolve(ctx, input.Key)
+		if knownKey {
+			resolved, err := d.worker.source.resolve(ctx, peer.key())
+			if err != nil {
+				problem(w, 400, err)
+				return
+			}
+			if resolved.key() != peer.key() {
+				problem(w, 400, errors.New("请选择可访问的会话"))
+				return
+			}
+			peer = resolved
+		}
+		if _, ok := monitorPeerKey(peer.key()); !ok {
+			problem(w, 400, errors.New("请选择可访问的会话"))
+			return
+		}
+		page, err := d.worker.source.history(ctx, Task{Owner: state.ID, Peer: peer, monitorCheck: true}, 1)
 		if err != nil {
 			problem(w, 400, err)
 			return
 		}
-		if p.Kind != "channel" || p.ID != id || !p.Broadcast {
-			problem(w, 400, errors.New("请选择已加入的频道"))
-			return
-		}
-		page, err := d.worker.source.history(ctx, Task{Owner: state.ID, Peer: p}, 1)
-		if err != nil {
-			problem(w, 400, err)
-			return
-		}
-		rule = channelMonitor{monitorOptions: monitorOptions{Peer: p}, Owner: state.ID, Cursor: page.Highest}
+		rule = channelMonitor{monitorOptions: monitorOptions{Peer: peer}, Owner: state.ID, Cursor: page.Highest}
 	} else if err != nil {
 		problem(w, 500, errors.New("读取自动下载设置失败"))
 		return
@@ -357,7 +411,7 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !saved {
-		problem(w, 409, errors.New("频道设置已变化，请重新打开账号页"))
+		problem(w, 409, errors.New("会话设置已变化，请重新打开账号页"))
 		return
 	}
 	d.worker.wakeMonitors()
@@ -374,14 +428,14 @@ func (d *dashboard) removeMonitor(w http.ResponseWriter, r *http.Request) {
 		problem(w, 409, errLogin)
 		return
 	}
-	id := monitorChannelID(input.Key)
-	if id == 0 {
-		problem(w, 400, errors.New("请选择已加入的频道"))
+	peer, ok := monitorPeerKey(input.Key)
+	if !ok {
+		problem(w, 400, errors.New("请选择可访问的会话"))
 		return
 	}
 	d.worker.monitorMu.Lock()
 	defer d.worker.monitorMu.Unlock()
-	if _, err := d.worker.queue.db.ExecContext(r.Context(), "DELETE FROM channel_monitors WHERE owner=? AND channel=?", state.ID, id); err != nil {
+	if _, err := d.worker.queue.db.ExecContext(r.Context(), "DELETE FROM channel_monitors WHERE owner=? AND channel=?", state.ID, monitorStorageKey(peer)); err != nil {
 		problem(w, 500, errors.New("无法保存自动下载设置"))
 		return
 	}

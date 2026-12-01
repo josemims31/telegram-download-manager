@@ -23,7 +23,7 @@ func (s *monitorFixture) history(_ context.Context, task Task, _ int) (HistoryPa
 	return HistoryPage{Done: true}, nil
 }
 
-func (s *monitorFixture) deleteChannelMessage(_ context.Context, _ int64, _ Peer, id int) error {
+func (s *monitorFixture) deleteSourceMessage(_ context.Context, _ int64, _ Peer, id int) error {
 	s.deleted = append(s.deleted, id)
 	return nil
 }
@@ -48,7 +48,7 @@ func TestChannelMonitorResumesOnlyNewMessages(t *testing.T) {
 	if err := w.checkMonitor(ctx, rule); err != nil {
 		t.Fatal(err)
 	}
-	persisted, err := q.monitor(ctx, rule.Owner, rule.Peer.ID)
+	persisted, err := q.monitor(ctx, rule.Owner, rule.Peer)
 	if err != nil || persisted.Cursor != 104 || persisted.Offset != 0 {
 		t.Fatalf("unexpected saved cursor: %+v, %v", persisted, err)
 	}
@@ -128,10 +128,111 @@ func TestChannelDeleteRequestContainsOneMessageID(t *testing.T) {
 		profile: AccountState{Step: "ready", ID: 1},
 	}
 	peer := Peer{Kind: "channel", ID: 12, AccessHash: 123, Broadcast: true}
-	if err := a.deleteChannelMessage(context.Background(), 2, peer, 99); err == nil {
+	if err := a.deleteSourceMessage(context.Background(), 2, peer, 99); err == nil {
 		t.Fatal("deletion used another account")
 	}
-	if err := a.deleteChannelMessage(context.Background(), 1, peer, 99); err != nil || called != 1 {
+	if err := a.deleteSourceMessage(context.Background(), 1, peer, 99); err != nil || called != 1 {
 		t.Fatal(called, err)
+	}
+}
+
+func TestMonitorPeerKeysAndPublicLinks(t *testing.T) {
+	_, q := fixture(t)
+	ctx := context.Background()
+	for _, kind := range []string{"channel", "chat", "user", "self"} {
+		rule := channelMonitor{monitorOptions: monitorOptions{Peer: Peer{Kind: kind, ID: 1}, Targets: []string{"local"}},
+			Owner: 42, Revision: newID(), Cursor: 7}
+		if saved, err := q.putMonitor(ctx, rule, ""); !saved || err != nil {
+			t.Fatal(kind, saved, err)
+		}
+	}
+	rules, err := q.monitors(ctx, 42)
+	if err != nil || len(rules) != 4 {
+		t.Fatal(rules, err)
+	}
+	for _, rule := range rules {
+		key, ok := monitorPeerKey(rule.Peer.key())
+		got, err := q.monitor(ctx, rule.Owner, key)
+		if !ok || err != nil || got.Peer != rule.Peer || got.Cursor != 7 {
+			t.Fatal(got, ok, err)
+		}
+	}
+	for _, ref := range []string{"@public_name", "t.me/public_name", "https://t.me/public_name/19", "https://t.me/s/public_name"} {
+		if got := publicMonitorRef(ref); got != "@public_name" {
+			t.Fatalf("%q produced %q", ref, got)
+		}
+	}
+	for _, ref := range []string{"https://t.me/+private", "https://t.me/c/123/4", "https://other.test/public_name"} {
+		if got := publicMonitorRef(ref); got != "" {
+			t.Fatalf("unexpected public reference %q for %q", got, ref)
+		}
+	}
+}
+
+func TestPrivateDeleteChecksMessagePeer(t *testing.T) {
+	var expectedUserID int64 = 20
+	calls := 0
+	invoke := gotd.MiddlewareFunc(func(tg.Invoker) gotd.InvokeFunc {
+		return func(_ context.Context, input bin.Encoder, result bin.Decoder) error {
+			switch req := input.(type) {
+			case *tg.MessagesGetMessagesRequest:
+				result.(*tg.MessagesMessagesBox).Messages = &tg.MessagesMessages{Messages: []tg.MessageClass{
+					&tg.Message{ID: 99, PeerID: &tg.PeerUser{UserID: expectedUserID}, Media: &tg.MessageMediaDocument{
+						Document: &tg.Document{ID: 1, Size: 10, MimeType: "video/mp4"},
+					}},
+				}}
+			case *tg.MessagesDeleteMessagesRequest:
+				if !slices.Equal(req.ID, []int{99}) || req.Revoke {
+					t.Fatalf("unexpected private deletion: %v", req)
+				}
+				calls++
+			default:
+				t.Fatalf("unexpected request %T", input)
+			}
+			return nil
+		}
+	})
+	a := &account{
+		client:  gotd.NewClient(1, "fixture", gotd.Options{Middlewares: []gotd.Middleware{invoke}}),
+		gate:    make(chan struct{}, 1),
+		profile: AccountState{Step: "ready", ID: 1},
+	}
+	ctx := context.Background()
+	if err := a.deleteSourceMessage(ctx, 1, Peer{Kind: "self", ID: 1}, 99); err == nil || calls != 0 {
+		t.Fatal("a private message was mistaken for Saved Messages", calls, err)
+	}
+	if err := a.deleteSourceMessage(ctx, 1, Peer{Kind: "user", ID: 20}, 99); err != nil || calls != 1 {
+		t.Fatal(calls, err)
+	}
+}
+
+func TestProtectedChatCanBeTrackedWithoutQueuingAttachments(t *testing.T) {
+	invoke := gotd.MiddlewareFunc(func(tg.Invoker) gotd.InvokeFunc {
+		return func(_ context.Context, input bin.Encoder, result bin.Decoder) error {
+			if _, ok := input.(*tg.MessagesGetHistoryRequest); !ok {
+				t.Fatalf("unexpected request %T", input)
+			}
+			result.(*tg.MessagesMessagesBox).Messages = &tg.MessagesChannelMessages{
+				Chats: []tg.ChatClass{&tg.Channel{ID: 20, Noforwards: true}},
+				Messages: []tg.MessageClass{&tg.Message{ID: 99, PeerID: &tg.PeerChannel{ChannelID: 20},
+					Media: &tg.MessageMediaDocument{Document: &tg.Document{ID: 2, Size: 10, MimeType: "video/mp4"}}}},
+			}
+			return nil
+		}
+	})
+	a := &account{
+		client:  gotd.NewClient(1, "fixture", gotd.Options{Middlewares: []gotd.Middleware{invoke}}),
+		gate:    make(chan struct{}, 1),
+		profile: AccountState{Step: "ready", ID: 1},
+	}
+	ctx := context.Background()
+	task := Task{Peer: Peer{Kind: "channel", ID: 20}, Owner: 1}
+	if _, err := a.history(ctx, task, 1); err != errNoMedia {
+		t.Fatal("expected the protected chat error for a manual download", err)
+	}
+	task.monitorCheck = true
+	page, err := a.history(ctx, task, 1)
+	if err != nil || !page.Protected || page.Highest != 99 || len(page.Found) != 0 {
+		t.Fatal(page, err)
 	}
 }

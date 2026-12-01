@@ -36,6 +36,7 @@ type Task struct {
 	DeleteRule                                                        string `json:",omitempty"`
 	Cleanup                                                           string `json:",omitempty"`
 	CleanupReady                                                      int64  `json:",omitempty"`
+	monitorCheck                                                      bool
 }
 
 type Publication struct {

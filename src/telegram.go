@@ -48,6 +48,7 @@ type HistoryPage struct {
 	Next, Highest, Scanned int
 	Found                  []Discovered
 	Done                   bool
+	Protected              bool
 }
 
 type AccountState struct {
@@ -171,14 +172,14 @@ func makePeer(input tg.InputPeerClass, title string) Peer {
 	}
 }
 
-func samePeer(p Peer, value tg.PeerClass) bool {
+func samePeer(p Peer, value tg.PeerClass, owner int64) bool {
 	switch v := value.(type) {
 	case *tg.PeerChannel:
 		return p.Kind == "channel" && v.ChannelID == p.ID
 	case *tg.PeerChat:
 		return p.Kind == "chat" && v.ChatID == p.ID
 	case *tg.PeerUser:
-		return p.Kind == "self" || p.Kind == "user" && v.UserID == p.ID
+		return p.Kind == "self" && v.UserID == owner || p.Kind == "user" && v.UserID == p.ID
 	}
 	return false
 }
@@ -468,7 +469,8 @@ func (a *account) readDialogs(ctx context.Context, c *gotd.Client) ([]Peer, erro
 	if a.state().Step != "ready" {
 		return nil, errLogin
 	}
-	cache := map[string]Peer{}
+	saved := Peer{Kind: "self", ID: 1, Title: "收藏夹"}
+	cache := map[string]Peer{saved.key(): saved}
 	for _, folder := range []int{0, 1} {
 		iter := query.GetDialogs(c.API()).FolderID(folder).BatchSize(80).Iter()
 		for iter.Next(ctx) {
@@ -482,11 +484,14 @@ func (a *account) readDialogs(ctx context.Context, c *gotd.Client) ([]Peer, erro
 			case "channel":
 				if ch := elem.Entities.Channels()[p.ID]; ch != nil {
 					p.Title = ch.Title
-					p.Broadcast = ch.Broadcast && !ch.Left
+					p.Broadcast = ch.Broadcast
 				}
 			case "user":
 				if u := elem.Entities.Users()[p.ID]; u != nil {
 					p.Title = strings.TrimSpace(u.FirstName + " " + u.LastName)
+					if u.Self {
+						p = saved
+					}
 				}
 			case "self":
 				p.Title = "收藏夹"
@@ -519,7 +524,8 @@ func (a *account) resolve(ctx context.Context, ref string) (Peer, error) {
 		return Peer{}, err
 	}
 	defer done()
-	if a.state().Step != "ready" {
+	state := a.state()
+	if state.Step != "ready" {
 		return Peer{}, errLogin
 	}
 	if userRE.MatchString(strings.TrimPrefix(ref, "@")) {
@@ -530,6 +536,12 @@ func (a *account) resolve(ctx context.Context, ref string) (Peer, error) {
 		res := makePeer(p.InputPeer(), p.VisibleName())
 		if res.Kind == "" {
 			return Peer{}, errors.New("不支持这个 Telegram 会话")
+		}
+		if res.Kind == "user" && res.ID == state.ID {
+			return Peer{Kind: "self", ID: 1, Title: "收藏夹"}, nil
+		}
+		if channel, ok := p.(peers.Channel); ok {
+			res.Broadcast = channel.IsBroadcast()
 		}
 		return res, nil
 	}
@@ -573,7 +585,8 @@ func (a *account) history(ctx context.Context, task Task, limit int) (HistoryPag
 		return HistoryPage{}, err
 	}
 	defer done()
-	if state := a.state(); state.Step != "ready" || task.Owner != 0 && state.ID != task.Owner {
+	state := a.state()
+	if state.Step != "ready" || task.Owner != 0 && state.ID != task.Owner {
 		return HistoryPage{}, errLogin
 	}
 	req := &tg.MessagesGetHistoryRequest{Peer: task.Peer.input(), OffsetID: task.Cursor, MinID: task.MinID, Limit: limit}
@@ -588,11 +601,12 @@ func (a *account) history(ctx context.Context, task Task, limit int) (HistoryPag
 	if !ok {
 		return HistoryPage{}, errors.New("Telegram 返回了无效的历史消息响应")
 	}
-	if protected(result.GetChats(), task.Peer) {
+	protectedPeer := protected(result.GetChats(), task.Peer)
+	if protectedPeer && !task.monitorCheck {
 		return HistoryPage{}, errNoMedia
 	}
 	raw := result.GetMessages()
-	page := HistoryPage{Done: len(raw) == 0}
+	page := HistoryPage{Done: len(raw) == 0, Protected: protectedPeer}
 	for _, item := range raw {
 		id := item.GetID()
 		if id <= 0 || task.Cursor > 0 && id >= task.Cursor || id <= task.MinID {
@@ -611,7 +625,7 @@ func (a *account) history(ctx context.Context, task Task, limit int) (HistoryPag
 			continue
 		}
 		page.Scanned++
-		if m, ok := item.(*tg.Message); ok && samePeer(task.Peer, m.PeerID) {
+		if m, ok := item.(*tg.Message); ok && !protectedPeer && samePeer(task.Peer, m.PeerID, state.ID) {
 			media, _, _ := describeMedia(m)
 			if media.Name != "" {
 				page.Found = append(page.Found, Discovered{m.ID, media.Name, media.Size})
@@ -624,19 +638,38 @@ func (a *account) history(ctx context.Context, task Task, limit int) (HistoryPag
 	return page, nil
 }
 
-func (a *account) deleteChannelMessage(ctx context.Context, owner int64, p Peer, id int) error {
+func (a *account) deleteSourceMessage(ctx context.Context, owner int64, p Peer, id int) error {
 	c, release, err := a.acquire(ctx)
 	if err != nil {
 		return err
 	}
 	defer release()
-	if state := a.state(); state.Step != "ready" || state.ID != owner || p.Kind != "channel" || !p.Broadcast || id <= 0 {
+	if state := a.state(); state.Step != "ready" || state.ID != owner {
 		return errLogin
 	}
-	_, err = c.API().ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{
-		Channel: &tg.InputChannel{ChannelID: p.ID, AccessHash: p.AccessHash}, ID: []int{id},
-	})
-	return err
+	if id <= 0 {
+		return os.ErrInvalid
+	}
+	switch p.Kind {
+	case "channel":
+		_, err = c.API().ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{
+			Channel: &tg.InputChannel{ChannelID: p.ID, AccessHash: p.AccessHash}, ID: []int{id},
+		})
+		return err
+	case "chat", "user", "self":
+		// This RPC has no peer parameter. Verify the message and peer in this account's message box first.
+		msg, err := getAttachmentMessage(ctx, c, owner, p, id)
+		if err != nil {
+			return err
+		}
+		if _, loc, _ := describeMedia(msg); loc == nil {
+			return errNoMedia
+		}
+		_, err = c.API().MessagesDeleteMessages(ctx, &tg.MessagesDeleteMessagesRequest{ID: []int{id}})
+		return err
+	default:
+		return os.ErrInvalid
+	}
 }
 
 func describeMedia(m *tg.Message) (Media, tg.InputFileLocationClass, int) {
@@ -691,57 +724,66 @@ func describeMedia(m *tg.Message) (Media, tg.InputFileLocationClass, int) {
 	return Media{}, nil, 0
 }
 
-func (a *account) media(ctx context.Context, p Peer, id int) (Media, error) {
-	c, done, err := a.acquire(ctx)
-	if err != nil {
-		return Media{}, err
-	}
-	defer done()
-	if a.state().Step != "ready" {
-		return Media{}, errLogin
-	}
+func getAttachmentMessage(ctx context.Context, c *gotd.Client, owner int64, p Peer, id int) (*tg.Message, error) {
 	ids := []tg.InputMessageClass{&tg.InputMessageID{ID: id}}
 	var answer tg.MessagesMessagesClass
+	var err error
 	if p.Kind == "channel" {
 		answer, err = c.API().ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{Channel: &tg.InputChannel{ChannelID: p.ID, AccessHash: p.AccessHash}, ID: ids})
 	} else {
 		answer, err = c.API().MessagesGetMessages(ctx, ids)
 	}
 	if err != nil {
-		return Media{}, err
+		return nil, err
 	}
 	result, ok := answer.AsModified()
 	if !ok || protected(result.GetChats(), p) {
-		return Media{}, errNoMedia
+		return nil, errNoMedia
 	}
 	for _, item := range result.GetMessages() {
 		msg, ok := item.(*tg.Message)
-		if !ok || msg.ID != id || !samePeer(p, msg.PeerID) {
-			continue
+		if ok && msg.ID == id && samePeer(p, msg.PeerID, owner) {
+			return msg, nil
 		}
-		data, loc, dc := describeMedia(msg)
-		if loc == nil {
-			return Media{}, errNoMedia
+	}
+	return nil, errNoMedia
+}
+
+func (a *account) media(ctx context.Context, p Peer, id int) (Media, error) {
+	c, done, err := a.acquire(ctx)
+	if err != nil {
+		return Media{}, err
+	}
+	defer done()
+	state := a.state()
+	if state.Step != "ready" {
+		return Media{}, errLogin
+	}
+	msg, err := getAttachmentMessage(ctx, c, state.ID, p, id)
+	if err != nil {
+		return Media{}, err
+	}
+	data, loc, dc := describeMedia(msg)
+	if loc == nil {
+		return Media{}, errNoMedia
+	}
+	data.Stream = func(ctx context.Context, w io.Writer) error {
+		if until := a.flood.Load(); until > time.Now().Unix() {
+			return floodError{until}
 		}
-		data.Stream = func(ctx context.Context, w io.Writer) error {
-			if until := a.flood.Load(); until > time.Now().Unix() {
-				return floodError{until}
-			}
-			// A single worker and a single media-DC connection use upload.getFile.
-			if dc <= 0 {
-				_, err := c.Download(loc).Stream(ctx, w)
-				return err
-			}
-			session, err := c.DC(ctx, dc, 1)
-			if err != nil {
-				return err
-			}
-			defer session.Close()
-			api := tg.NewClient(gotd.MiddlewareFunc(a.guard).Handle(session))
-			_, err = c.Downloader().WithAllowCDN(false).Download(api, loc).Stream(ctx, w)
+		// A single worker and a single media-DC connection use upload.getFile.
+		if dc <= 0 {
+			_, err := c.Download(loc).Stream(ctx, w)
 			return err
 		}
-		return data, nil
+		session, err := c.DC(ctx, dc, 1)
+		if err != nil {
+			return err
+		}
+		defer session.Close()
+		api := tg.NewClient(gotd.MiddlewareFunc(a.guard).Handle(session))
+		_, err = c.Downloader().WithAllowCDN(false).Download(api, loc).Stream(ctx, w)
+		return err
 	}
-	return Media{}, errNoMedia
+	return data, nil
 }

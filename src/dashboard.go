@@ -374,12 +374,14 @@ func (d *dashboard) dialogs(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, err)
 		return
 	}
-	result := make([]map[string]string, 0, len(p))
+	result := make([]map[string]any, 0, len(p))
 	for _, item := range p {
 		if r.URL.Query().Get("channels") == "1" && !item.Broadcast {
 			continue
 		}
-		result = append(result, map[string]string{"key": item.key(), "title": item.Title})
+		result = append(result, map[string]any{
+			"key": item.key(), "title": item.Title, "kind": item.Kind, "broadcast": item.Broadcast,
+		})
 	}
 	respond(w, 200, result)
 }

@@ -10,6 +10,10 @@
         return activePage === 'account' && session?.account?.Step === 'ready' && !session.demo;
     }
 
+    function peerLabel(kind, broadcast) {
+        return t({ channel: broadcast ? '频道' : '超级群组', chat: '普通群组', user: '私聊', self: '收藏夹' }[kind]);
+    }
+
     async function load() {
         const id = ++loading;
         panel.hidden = !available();
@@ -22,7 +26,7 @@
             if (id !== loading || !available()) return;
             list.replaceChildren(...rules.map(rule => row(rule)));
             add.disabled = false;
-            if (!rules.length) list.append(element('p', t('暂无自动下载频道'), 'muted'));
+            if (!rules.length) list.append(element('p', t('暂无自动下载会话'), 'muted'));
         } catch (err) {
             if (id === loading && available()) notice(err.message, true);
         }
@@ -35,11 +39,12 @@
         const summary = element('div', undefined, 'destination-summary');
         const details = element('div', undefined, 'destination-details');
         const selected = rule.Targets.map(id => session.destinations.find(d => d.ID === id)?.Name || id);
-        details.append(element('strong', rule.Title), element('span', selected.join('、'), 'muted'));
+        const sourceType = peerLabel(rule.Kind, rule.Broadcast);
+        details.append(element('strong', rule.Title), element('span', [sourceType, selected.join('、')].filter(Boolean).join(' · '), 'muted'));
         if (rule.DeleteAfter) details.append(element('span', t('下载后删除原消息'), 'muted'));
         const actions = element('div', undefined, 'destination-actions');
         const editor = element('form', undefined, 'destination-editor');
-        editor.id = 'monitor-editor-' + rule.Key.replace(':', '-');
+        editor.id = 'monitor-editor-' + encodeURIComponent(rule.Key);
         editor.hidden = !draft;
         const edit = button(t(draft ? '收起' : '编辑'), () => {
             editor.hidden = !editor.hidden;
@@ -48,11 +53,11 @@
         });
         edit.setAttribute('aria-controls', editor.id);
         edit.setAttribute('aria-expanded', String(!editor.hidden));
-        const remove = button(t('移除频道'), async () => {
+        const remove = button(t('移除会话'), async () => {
             if (draft) {
                 box.remove();
                 add.disabled = false;
-                if (!list.querySelector('.monitor-row')) list.append(element('p', t('暂无自动下载频道'), 'muted'));
+                if (!list.querySelector('.monitor-row')) list.append(element('p', t('暂无自动下载会话'), 'muted'));
                 return;
             }
             remove.disabled = true;
@@ -86,7 +91,10 @@
         checkbox.type = 'checkbox';
         checkbox.name = 'delete-after';
         checkbox.checked = rule.DeleteAfter;
-        cleanup.append(checkbox, document.createTextNode(t('全部目录保存成功后删除该条原消息')));
+        const cleanupLabel = ['chat', 'user', 'self'].includes(rule.Kind)
+            ? '全部目录保存成功后从我的会话删除该条消息'
+            : '全部目录保存成功后删除该条原消息';
+        cleanup.append(checkbox, document.createTextNode(t(cleanupLabel)));
         const saveActions = element('div', undefined, 'settings-buttons');
         const save = element('button', t('保存'), 'primary');
         save.type = 'submit';
@@ -95,7 +103,7 @@
         box.append(editor);
         submit(editor, async data => {
             const selected = data.getAll('target');
-            if (!selected.length) throw new Error(t('请选择频道和至少一个保存目录'));
+            if (!selected.length) throw new Error(t('请选择会话和至少一个保存目录'));
             await request('/manage/monitors', {
                 Key: rule.Key, Targets: selected, DeleteAfter: data.has('delete-after'),
             }, 'PUT');
@@ -108,25 +116,36 @@
     add.addEventListener('click', async () => {
         add.disabled = true;
         try {
-            const items = await request('/manage/dialogs?channels=1');
+            const items = await request('/manage/dialogs');
             if (!available()) return;
             const picked = new Set(Array.from(list.querySelectorAll('.monitor-row'), el => el.dataset.key));
             const search = $('monitor-search');
             const options = $('monitor-options');
             const dialog = $('monitor-picker');
+            const useLink = $('monitor-use-link');
             search.value = '';
+            const choose = (key, title, kind, broadcast) => {
+                const targets = session.destinations.slice(0, 1).map(dest => dest.ID);
+                if (!list.querySelector('.monitor-row')) list.replaceChildren();
+                list.append(row({ Key: key, Title: title, Kind: kind, Broadcast: broadcast, Targets: targets, DeleteAfter: false }, true));
+                add.disabled = true;
+                dialog.close();
+            };
+            useLink.onclick = () => {
+                const ref = search.value.trim();
+                choose(ref, ref);
+            };
             const paint = () => {
-                const query = search.value.trim().toLocaleLowerCase();
+                const ref = search.value.trim();
+                const query = ref.toLocaleLowerCase();
+                useLink.hidden = !/^(@[a-z]|(?:https?:\/\/)?t\.me\/)/i.test(ref);
                 const entries = items.filter(item => !picked.has(item.key) &&
                     (item.title + ' ' + item.key).toLocaleLowerCase().includes(query));
-                options.replaceChildren(...entries.map(item => button(item.title, () => {
-                    const targets = session.destinations.slice(0, 1).map(dest => dest.ID);
-                    if (!list.querySelector('.monitor-row')) list.replaceChildren();
-                    list.append(row({ Key: item.key, Title: item.title, Targets: targets, DeleteAfter: false }, true));
-                    add.disabled = true;
-                    dialog.close();
-                })));
-                if (!entries.length) options.append(element('p', t('没有可添加的频道')));
+                options.replaceChildren(...entries.map(item => button(
+                    [item.title, peerLabel(item.kind, item.broadcast), item.key.split(':')[1]].filter(Boolean).join(' · '),
+                    () => choose(item.key, item.title, item.kind, item.broadcast),
+                )));
+                if (!entries.length && useLink.hidden) options.append(element('p', t('没有可添加的会话')));
             };
             search.oninput = paint;
             paint();
