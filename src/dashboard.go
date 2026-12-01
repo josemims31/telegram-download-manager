@@ -55,7 +55,7 @@ func newDashboard(cfg Config, w *worker, u *updater, demo bool) *dashboard {
 func (d *dashboard) routes() http.Handler {
 	mux := http.NewServeMux()
 	fsys, _ := fs.Sub(webFiles, "web")
-	for _, asset := range []string{"style.css", "app.js", "locale.js", "settings.js"} {
+	for _, asset := range []string{"style.css", "app.js", "locale.js", "settings.js", "monitor.js"} {
 		mux.HandleFunc("GET /"+asset, func(w http.ResponseWriter, r *http.Request) {
 			http.ServeFileFS(w, r, fsys, asset)
 		})
@@ -87,6 +87,9 @@ func (d *dashboard) routes() http.Handler {
 	protected("POST /manage/link", d.enqueueLink)
 	protected("POST /manage/history", d.enqueueHistory)
 	protected("GET /manage/dialogs", d.dialogs)
+	protected("GET /manage/monitors", d.listMonitors)
+	protected("PUT /manage/monitors", d.putMonitor)
+	protected("DELETE /manage/monitors", d.removeMonitor)
 	protected("GET /manage/account", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, d.worker.source.state()) })
 	protected("POST /manage/account", d.account)
 	protected("GET /manage/files", d.files)
@@ -231,6 +234,7 @@ type taskView struct {
 	Scanned, Found                              int
 	Targets                                     []string
 	Completed                                   map[string]string
+	Cleanup                                     string `json:",omitempty"`
 }
 
 func (d *dashboard) queue(w http.ResponseWriter, r *http.Request) {
@@ -245,7 +249,8 @@ func (d *dashboard) queue(w http.ResponseWriter, r *http.Request) {
 	result := make([]taskView, 0, len(taskList))
 	for _, t := range taskList {
 		view := taskView{ID: t.ID, Kind: t.Kind, Name: t.Name, Source: t.Peer.Title, State: t.State, Error: t.Error,
-			Created: t.Created, Ready: t.Ready, Size: t.Size, Scanned: t.Scanned, Found: t.Found, Targets: t.Targets, Completed: t.Completed}
+			Created: t.Created, Ready: t.Ready, Size: t.Size, Scanned: t.Scanned, Found: t.Found, Targets: t.Targets,
+			Completed: t.Completed, Cleanup: t.Cleanup}
 		if view.Source == "" {
 			view.Source = t.Input
 		}
@@ -371,6 +376,9 @@ func (d *dashboard) dialogs(w http.ResponseWriter, r *http.Request) {
 	}
 	result := make([]map[string]string, 0, len(p))
 	for _, item := range p {
+		if r.URL.Query().Get("channels") == "1" && !item.Broadcast {
+			continue
+		}
 		result = append(result, map[string]string{"key": item.key(), "title": item.Title})
 	}
 	respond(w, 200, result)

@@ -239,7 +239,9 @@ func serve(parent context.Context, cfg Config, demo bool, trial string, sessions
 	}
 	done := make(chan error, 1)
 	workerDone := make(chan struct{})
+	monitorDone := make(chan struct{})
 	go func() { defer close(workerDone); w.loop(ctx) }()
+	go func() { defer close(monitorDone); w.monitorLoop(ctx) }()
 	go u.daily(ctx)
 	go func() { done <- server.Serve(listener) }()
 	log.Printf("Telegram 下载管理器 %s 监听 %s", version, listener.Addr())
@@ -262,6 +264,10 @@ func serve(parent context.Context, cfg Config, demo bool, trial string, sessions
 	_ = server.Shutdown(shutdown)
 	select {
 	case <-workerDone:
+	case <-shutdown.Done():
+	}
+	select {
+	case <-monitorDone:
 	case <-shutdown.Done():
 	}
 	return exit

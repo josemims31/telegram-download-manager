@@ -120,6 +120,7 @@ function syncAccount(account) {
     field.inputMode = form.dataset.step === 'code' ? 'numeric' : 'text';
     field.placeholder = form.dataset.step === 'phone' ? '+8613800000000' : '';
     $('telegram-submit').textContent = t(form.dataset.step === 'phone' ? '发送验证码' : '继续');
+    if (activePage === 'account') document.dispatchEvent(new Event('account-monitors'));
 }
 
 async function start() {
@@ -157,7 +158,10 @@ function renderPage() {
     }
     if (page === 'queue') void refreshQueue();
     if (page === 'files') void loadFiles(fileDirectory);
-    if (page === 'account') void refreshAccount();
+    if (page === 'account') {
+        void refreshAccount();
+        document.dispatchEvent(new Event('account-monitors'));
+    }
     if (page === 'settings') document.dispatchEvent(new Event('settings-open'));
 }
 
@@ -266,6 +270,7 @@ function queueRow(row) {
     const names = row.Targets.map(id => session.destinations.find(d => d.ID === id)?.Name || id);
     detail.append(element('p', names.join('、')));
     if (row.Error) detail.append(element('p', t(row.Error), 'error'));
+    if (row.Cleanup) detail.append(element('p', t(row.Cleanup), 'muted'));
     if (row.State === 'running' && row.Size > 0) {
         const bar = element('progress');
         bar.id = 'progress-' + row.ID;

@@ -159,13 +159,13 @@ func (p Peer) input() tg.InputPeerClass {
 func makePeer(input tg.InputPeerClass, title string) Peer {
 	switch p := input.(type) {
 	case *tg.InputPeerChannel:
-		return Peer{"channel", title, p.ChannelID, p.AccessHash}
+		return Peer{Kind: "channel", Title: title, ID: p.ChannelID, AccessHash: p.AccessHash}
 	case *tg.InputPeerChat:
-		return Peer{"chat", title, p.ChatID, 0}
+		return Peer{Kind: "chat", Title: title, ID: p.ChatID}
 	case *tg.InputPeerUser:
-		return Peer{"user", title, p.UserID, p.AccessHash}
+		return Peer{Kind: "user", Title: title, ID: p.UserID, AccessHash: p.AccessHash}
 	case *tg.InputPeerSelf:
-		return Peer{"self", title, 1, 0}
+		return Peer{Kind: "self", Title: title, ID: 1}
 	default:
 		return Peer{}
 	}
@@ -482,6 +482,7 @@ func (a *account) readDialogs(ctx context.Context, c *gotd.Client) ([]Peer, erro
 			case "channel":
 				if ch := elem.Entities.Channels()[p.ID]; ch != nil {
 					p.Title = ch.Title
+					p.Broadcast = ch.Broadcast && !ch.Left
 				}
 			case "user":
 				if u := elem.Entities.Users()[p.ID]; u != nil {
@@ -572,7 +573,7 @@ func (a *account) history(ctx context.Context, task Task, limit int) (HistoryPag
 		return HistoryPage{}, err
 	}
 	defer done()
-	if a.state().Step != "ready" {
+	if state := a.state(); state.Step != "ready" || task.Owner != 0 && state.ID != task.Owner {
 		return HistoryPage{}, errLogin
 	}
 	req := &tg.MessagesGetHistoryRequest{Peer: task.Peer.input(), OffsetID: task.Cursor, MinID: task.MinID, Limit: limit}
@@ -621,6 +622,21 @@ func (a *account) history(ctx context.Context, task Task, limit int) (HistoryPag
 		return HistoryPage{}, errors.New("历史消息游标没有向前推进")
 	}
 	return page, nil
+}
+
+func (a *account) deleteChannelMessage(ctx context.Context, owner int64, p Peer, id int) error {
+	c, release, err := a.acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if state := a.state(); state.Step != "ready" || state.ID != owner || p.Kind != "channel" || !p.Broadcast || id <= 0 {
+		return errLogin
+	}
+	_, err = c.API().ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{
+		Channel: &tg.InputChannel{ChannelID: p.ID, AccessHash: p.AccessHash}, ID: []int{id},
+	})
+	return err
 }
 
 func describeMedia(m *tg.Message) (Media, tg.InputFileLocationClass, int) {

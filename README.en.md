@@ -10,6 +10,7 @@ Sign in to Telegram from the web dashboard and download message attachments your
 |---|---|
 | Download from links | Paste one Telegram message link per line and choose one or more destinations. Supports public messages, private messages your account can access, and messages in forum topics. |
 | Download message history | Pick a chat and filter by message count, date, or starting message ID. History progress is saved so you can resume after restarting. |
+| Automatic channel downloads | Add channels you have joined under **Telegram account** and choose one or more destinations. Only selected channels are checked for new attachments. You can enable deletion of each original Telegram message after it is saved to every destination. Deletion is off by default. |
 | Download queue | Pause, retry, and remove tasks stored in SQLite. Retries skip destinations that already succeeded. Failed and canceled downloads clean up incomplete temporary files. |
 | Download destinations | Save to multiple local, SMB, or WebDAV folders. Local and SMB writes go directly to the destination. WebDAV uploads start once the complete file has been staged locally. |
 | File manager | Browse the actual folders at each destination, including files you placed there yourself. View image thumbnails, select multiple files, download them in batches, and delete originals after confirmation. |

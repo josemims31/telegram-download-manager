@@ -28,6 +28,8 @@ type worker struct {
 	targets        map[string]Destination
 	stage          Destination
 	wake           chan struct{}
+	monitorWake    chan struct{}
+	monitorMu      sync.Mutex
 	mu             sync.Mutex
 	active, action string
 	cancel         context.CancelFunc
@@ -42,7 +44,8 @@ func location(d Destination) string {
 
 func newWorker(cfg Config, q *queue, src telegramSource) *worker {
 	w := &worker{cfg: cfg, queue: q, source: src, targets: map[string]Destination{}, wake: make(chan struct{}, 1),
-		stage: Destination{ID: "@stage", Type: "local", Path: filepath.Join(cfg.StateDir, "staging")}}
+		monitorWake: make(chan struct{}, 1),
+		stage:       Destination{ID: "@stage", Type: "local", Path: filepath.Join(cfg.StateDir, "staging")}}
 	w.phase.Store("")
 	for _, d := range cfg.Destinations {
 		w.targets[d.ID] = d
@@ -72,14 +75,9 @@ func (w *worker) addMany(ctx context.Context, tasks []Task) error {
 	}
 	defer tx.Rollback()
 	for _, t := range tasks {
-		t.ID, t.State, t.Created, t.Owner = newID(), "waiting", time.Now().UnixMilli(), owner
-		t.Locations = map[string]string{}
-		for _, id := range t.Targets {
-			dst, ok := w.targets[id]
-			if !ok {
-				return errors.New("所选下载目录不存在")
-			}
-			t.Locations[id] = location(dst)
+		t, err = w.prepareTask(t, owner)
+		if err != nil {
+			return err
 		}
 		if err := saveTask(ctx, tx, t); err != nil {
 			return err
@@ -90,6 +88,19 @@ func (w *worker) addMany(ctx context.Context, tasks []Task) error {
 	}
 	w.signal()
 	return nil
+}
+
+func (w *worker) prepareTask(t Task, owner int64) (Task, error) {
+	t.ID, t.State, t.Created, t.Owner = newID(), "waiting", time.Now().UnixMilli(), owner
+	t.Locations = make(map[string]string, len(t.Targets))
+	for _, id := range t.Targets {
+		dst, ok := w.targets[id]
+		if !ok {
+			return Task{}, errors.New("所选下载目录不存在")
+		}
+		t.Locations[id] = location(dst)
+	}
+	return t, nil
 }
 
 func (w *worker) manipulate(ctx context.Context, id, op string) error {
@@ -159,6 +170,7 @@ func (w *worker) loop(ctx context.Context) {
 			swept = time.Now()
 		}
 		if state := w.source.state(); state.Step == "ready" {
+			w.cleanSourceMessage(ctx, state.ID)
 			t, op, err := w.claim(ctx, state.ID)
 			if err == nil {
 				checkpoint := t

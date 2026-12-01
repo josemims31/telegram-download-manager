@@ -19,6 +19,7 @@ import (
 type Peer struct {
 	Kind, Title    string
 	ID, AccessHash int64
+	Broadcast      bool `json:",omitempty"`
 }
 
 type Task struct {
@@ -32,6 +33,9 @@ type Task struct {
 	Locations                                                         map[string]string
 	Completed                                                         map[string]string
 	Planned                                                           map[string]Publication
+	DeleteRule                                                        string `json:",omitempty"`
+	Cleanup                                                           string `json:",omitempty"`
+	CleanupReady                                                      int64  `json:",omitempty"`
 }
 
 type Publication struct {
@@ -72,6 +76,13 @@ func openQueue(state string) (*queue, error) {
 		CREATE TABLE IF NOT EXISTS history_seen(scope TEXT NOT NULL, post INTEGER NOT NULL, task_id TEXT NOT NULL, PRIMARY KEY(scope,post));
 		CREATE TABLE IF NOT EXISTS history_positions(scope TEXT PRIMARY KEY, oldest INTEGER NOT NULL, newest INTEGER NOT NULL);
 		CREATE TABLE IF NOT EXISTS temporary(target TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(target,name));
+		CREATE TABLE IF NOT EXISTS channel_monitors (
+			owner INTEGER NOT NULL, channel INTEGER NOT NULL, revision TEXT NOT NULL, options TEXT NOT NULL,
+			cursor INTEGER NOT NULL, offset INTEGER NOT NULL DEFAULT 0, highest INTEGER NOT NULL DEFAULT 0,
+			last_error TEXT NOT NULL DEFAULT '', PRIMARY KEY(owner,channel)
+		);
+		CREATE INDEX IF NOT EXISTS pending_source_deletes ON tasks(created,id)
+		WHERE state='done' AND json_extract(payload,'$.DeleteRule') IS NOT NULL AND json_extract(payload,'$.Cleanup') IS NULL;
 	`)
 	if err != nil {
 		db.Close()

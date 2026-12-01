@@ -18,7 +18,7 @@ import (
 
 type demoSource struct{}
 
-var demoChats = []Peer{{"channel", "测试频道", 15220, 0}, {"chat", "资料交流群", 10086, 0}}
+var demoChats = []Peer{{Kind: "channel", Title: "测试频道", ID: 15220}, {Kind: "chat", Title: "资料交流群", ID: 10086}}
 
 func (demoSource) state() AccountState {
 	return AccountState{Label: "演示账号", Step: "ready", ID: 1}
