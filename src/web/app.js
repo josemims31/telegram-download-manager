@@ -12,6 +12,7 @@ let activePage = '';
 let filter = 'all';
 let queueBusy = false;
 let queueFingerprint = '';
+let queueTransfers = new Map();
 let fileDirectory = '';
 let fileEntries = [];
 let fileSelection = new Set();
@@ -148,6 +149,7 @@ function renderPage() {
     const destination = hash === 'updates' ? 'settings' : hash;
     const page = Object.hasOwn(labels, destination) ? destination : 'queue';
     if (page !== 'files') { fileVisit++; hideMenu(); }
+    if (page !== 'queue') queueTransfers.clear();
     notice();
     activePage = page;
     $('title').textContent = t(labels[page]);
@@ -156,7 +158,10 @@ function renderPage() {
         if (link.hash === '#' + page) link.setAttribute('aria-current', 'page');
         else link.removeAttribute('aria-current');
     }
-    if (page === 'queue') void refreshQueue();
+    if (page === 'queue') {
+        paintQueueTransfers();
+        void refreshQueue();
+    }
     if (page === 'files') void loadFiles(fileDirectory);
     if (page === 'account') {
         void refreshAccount();
@@ -257,9 +262,56 @@ async function refreshQueue() {
             const bar = $('progress-' + row.ID);
             if (bar) bar.value = row.Received;
         }
+        sampleQueueTransfers(rows, performance.now());
+        paintQueueTransfers();
     } catch (e) {
         if (activePage === 'queue') notice(e.message, true);
     } finally { queueBusy = false; }
+}
+
+function sampleQueueTransfers(rows, now) {
+    const current = new Map();
+    for (const row of rows) {
+        if (row.State !== 'running' || row.Phase !== '下载') continue;
+        const last = queueTransfers.get(row.ID);
+        if (last && row.Received === last.received) {
+            current.set(row.ID, last);
+            continue;
+        }
+        let speed = 0;
+        if (last && row.Received > last.received && now > last.at) {
+            const observed = 1000 * (row.Received - last.received) / (now - last.at);
+            speed = last.speed > 0 && now - last.at < 4500 ? last.speed * 0.55 + observed * 0.45 : observed;
+        }
+        const remaining = row.Size > row.Received && speed > 0 ? (row.Size - row.Received) / speed : 0;
+        current.set(row.ID, { received: row.Received, at: now, speed, ends: remaining ? now + remaining * 1000 : 0 });
+    }
+    queueTransfers = current;
+}
+
+function formatCountdown(seconds) {
+    const minutes = Math.floor(seconds / 60);
+    const parts = [minutes % 60, seconds % 60].map(value => String(value).padStart(2, '0'));
+    if (minutes >= 60) parts.unshift(String(Math.floor(minutes / 60)).padStart(2, '0'));
+    return parts.join(':');
+}
+
+function paintQueueTransfers() {
+    if (!session || activePage !== 'queue') return;
+    const now = performance.now();
+    let total = 0;
+    for (const [id, sample] of queueTransfers) {
+        const speed = now - sample.at < 4500 ? sample.speed : 0;
+        total += speed;
+        const detail = $('transfer-' + id);
+        if (detail) {
+            detail.textContent = t('速度 {speed} · 剩余 {time}', {
+                speed: formatBytes(speed) + '/s',
+                time: speed && sample.ends ? formatCountdown(Math.max(1, Math.ceil((sample.ends - now) / 1000))) : '—',
+            });
+        }
+    }
+    $('queue-total-speed').textContent = formatBytes(total) + '/s';
 }
 
 function queueRow(row) {
@@ -272,6 +324,11 @@ function queueRow(row) {
     detail.append(element('p', names.join('、')));
     if (row.Error) detail.append(element('p', t(row.Error), 'error'));
     if (row.Cleanup) detail.append(element('p', t(row.Cleanup), 'muted'));
+    if (row.State === 'running' && row.Phase === '下载') {
+        const transfer = element('p', undefined, 'queue-transfer');
+        transfer.id = 'transfer-' + row.ID;
+        detail.append(transfer);
+    }
     if (row.State === 'running' && row.Size > 0) {
         const bar = element('progress');
         bar.id = 'progress-' + row.ID;
@@ -308,6 +365,7 @@ for (const control of document.querySelectorAll('[data-filter]')) {
     });
 }
 setInterval(refreshQueue, 1300);
+setInterval(paintQueueTransfers, 1000);
 
 async function refreshAccount() {
     if (!session || activePage !== 'account') return;

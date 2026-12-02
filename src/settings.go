@@ -13,9 +13,10 @@ import (
 )
 
 type savedSettings struct {
-	Telegram     TelegramConfig
-	Destinations []Destination
-	UpdateMode   string
+	Telegram        TelegramConfig
+	Destinations    []Destination
+	UpdateMode      string
+	DownloadThreads int
 }
 
 type destinationSetting struct {
@@ -37,6 +38,9 @@ func loadWebSettings(cfg *Config) error {
 		return errors.New("后台设置文件无法读取")
 	}
 	cfg.Telegram, cfg.Destinations, cfg.Updates.Mode = settings.Telegram, settings.Destinations, settings.UpdateMode
+	if settings.DownloadThreads != 0 {
+		cfg.DownloadThreads = settings.DownloadThreads
+	}
 	return nil
 }
 
@@ -52,6 +56,7 @@ func (d *dashboard) getSettings(w http.ResponseWriter, r *http.Request) {
 	prerequisites := installPrerequisites(d.cfg)
 	respond(w, 200, map[string]any{"apiID": d.cfg.Telegram.APIID, "hasAPIHash": d.cfg.Telegram.APIHash != "",
 		"destinations": destinations, "localRoots": d.cfg.LocalRoots, "updateMode": d.cfg.Updates.Mode,
+		"downloadThreads":      d.cfg.DownloadThreads,
 		"canInstall":           len(prerequisites) == 0 && !d.demo,
 		"installPrerequisites": prerequisites,
 		"repository":           d.cfg.Updates.Repository, "demo": d.demo})
@@ -103,9 +108,10 @@ func (d *dashboard) localFolders(w http.ResponseWriter, r *http.Request) {
 
 func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 	var form struct {
-		Telegram     *TelegramConfig
-		Destinations *[]Destination
-		UpdateMode   string
+		Telegram        *TelegramConfig
+		Destinations    *[]Destination
+		UpdateMode      string
+		DownloadThreads *int
 	}
 	if !readJSON(w, r, &form) {
 		return
@@ -170,15 +176,21 @@ func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 	if form.UpdateMode != "" {
 		cfg.Updates.Mode = form.UpdateMode
 	}
+	if form.DownloadThreads != nil {
+		cfg.DownloadThreads = *form.DownloadThreads
+	}
 	if err := validateConfig(cfg); err != nil {
 		problem(w, 400, err)
 		return
 	}
-	if cfg.Telegram == d.cfg.Telegram && cfg.Updates.Mode == d.cfg.Updates.Mode && reflect.DeepEqual(cfg.Destinations, d.cfg.Destinations) {
+	if cfg.Telegram == d.cfg.Telegram && cfg.Updates.Mode == d.cfg.Updates.Mode && cfg.DownloadThreads == d.cfg.DownloadThreads &&
+		reflect.DeepEqual(cfg.Destinations, d.cfg.Destinations) {
 		respond(w, 200, map[string]bool{"reloading": false})
 		return
 	}
-	raw, err := json.MarshalIndent(savedSettings{cfg.Telegram, cfg.Destinations, cfg.Updates.Mode}, "", "  ")
+	raw, err := json.MarshalIndent(savedSettings{
+		Telegram: cfg.Telegram, Destinations: cfg.Destinations, UpdateMode: cfg.Updates.Mode, DownloadThreads: cfg.DownloadThreads,
+	}, "", "  ")
 	if err == nil {
 		err = atomicFile(filepath.Join(cfg.StateDir, "web-settings.json"), raw, 0600)
 	}

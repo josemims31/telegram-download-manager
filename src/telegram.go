@@ -39,9 +39,9 @@ var (
 )
 
 type Media struct {
-	Name   string
-	Size   int64
-	Stream func(context.Context, io.Writer) error
+	Name, MediaType string
+	Size            int64
+	Stream          func(context.Context, io.Writer) error
 }
 
 type HistoryPage struct {
@@ -248,10 +248,12 @@ type account struct {
 	gate            chan struct{}
 	flood           atomic.Int64
 	floodPath       string
+	downloadThreads int
 }
 
 func newAccount(ctx context.Context, cfg Config) (*account, error) {
-	a := &account{known: map[string]Peer{}, gate: make(chan struct{}, 1), floodPath: filepath.Join(cfg.StateDir, "telegram.wait")}
+	a := &account{known: map[string]Peer{}, gate: make(chan struct{}, 1), floodPath: filepath.Join(cfg.StateDir, "telegram.wait"),
+		downloadThreads: cfg.DownloadThreads}
 	if cfg.Telegram.APIID == 0 {
 		a.profile.Step = "config"
 		return a, nil
@@ -632,7 +634,7 @@ func (a *account) history(ctx context.Context, task Task, limit int) (HistoryPag
 		if m, ok := item.(*tg.Message); ok && !protectedPeer && samePeer(task.Peer, m.PeerID, state.ID) {
 			media, _, _ := describeMedia(m)
 			if media.Name != "" {
-				page.Found = append(page.Found, Discovered{m.ID, media.Name, media.Size})
+				page.Found = append(page.Found, Discovered{Post: m.ID, Name: media.Name, Size: media.Size, MediaType: media.MediaType})
 			}
 		}
 	}
@@ -676,6 +678,31 @@ func (a *account) deleteSourceMessage(ctx context.Context, owner int64, p Peer, 
 	}
 }
 
+func documentMediaType(doc *tg.Document, name string) string {
+	mimeType := strings.ToLower(doc.MimeType)
+	kind, _, _ := strings.Cut(mimeType, "/")
+	if kind == "image" || kind == "video" || kind == "audio" {
+		return kind
+	}
+	for _, attr := range doc.Attributes {
+		switch attr.(type) {
+		case *tg.DocumentAttributeVideo:
+			return "video"
+		case *tg.DocumentAttributeAudio:
+			return "audio"
+		case *tg.DocumentAttributeImageSize:
+			return "image"
+		}
+	}
+	if mimeType == "" || mimeType == "application/octet-stream" {
+		kind, _, _ = strings.Cut(mime.TypeByExtension(strings.ToLower(filepath.Ext(name))), "/")
+		if kind == "image" || kind == "video" || kind == "audio" {
+			return kind
+		}
+	}
+	return "file"
+}
+
 func describeMedia(m *tg.Message) (Media, tg.InputFileLocationClass, int) {
 	if m.Noforwards || m.TTLPeriod > 0 {
 		return Media{}, nil, 0
@@ -699,7 +726,7 @@ func describeMedia(m *tg.Message) (Media, tg.InputFileLocationClass, int) {
 				name += types[0]
 			}
 		}
-		return Media{Name: assetName(name, m.ID), Size: doc.Size}, doc.AsInputDocumentFileLocation(""), doc.DCID
+		return Media{Name: assetName(name, m.ID), Size: doc.Size, MediaType: documentMediaType(doc, name)}, doc.AsInputDocumentFileLocation(""), doc.DCID
 	case *tg.MessageMediaPhoto:
 		photo, ok := raw.Photo.(*tg.Photo)
 		if !ok || raw.TTLSeconds > 0 {
@@ -722,7 +749,7 @@ func describeMedia(m *tg.Message) (Media, tg.InputFileLocationClass, int) {
 			}
 		}
 		if variant != "" {
-			return Media{Name: fmt.Sprintf("telegram-%d.jpg", m.ID), Size: size}, photo.AsInputPhotoFileLocation(variant), photo.DCID
+			return Media{Name: fmt.Sprintf("telegram-%d.jpg", m.ID), Size: size, MediaType: "image"}, photo.AsInputPhotoFileLocation(variant), photo.DCID
 		}
 	}
 	return Media{}, nil, 0
@@ -775,17 +802,23 @@ func (a *account) media(ctx context.Context, p Peer, id int) (Media, error) {
 		if until := a.flood.Load(); until > time.Now().Unix() {
 			return floodError{until}
 		}
-		// A single worker and a single media-DC connection use upload.getFile.
 		if dc <= 0 {
 			_, err := c.Download(loc).Stream(ctx, w)
 			return err
 		}
-		session, err := c.DC(ctx, dc, 1)
+		threads := 1
+		if a.downloadThreads > 1 && data.Size > downloadPartSize {
+			threads = min(a.downloadThreads, int((data.Size-1)/downloadPartSize+1))
+		}
+		session, err := c.DC(ctx, dc, int64(threads))
 		if err != nil {
 			return err
 		}
 		defer session.Close()
 		api := tg.NewClient(gotd.MiddlewareFunc(a.guard).Handle(session))
+		if threads > 1 {
+			return streamDownloadParts(ctx, api, loc, data.Size, threads, w)
+		}
 		_, err = c.Downloader().WithAllowCDN(false).Download(api, loc).Stream(ctx, w)
 		return err
 	}

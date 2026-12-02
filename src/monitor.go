@@ -16,10 +16,33 @@ import (
 const monitorPageSize = 40
 const monitorProtected = "受保护的附件会被跳过"
 
+var monitorMediaTypes = []string{"image", "video", "audio", "file"}
+
+func normalizeMediaTypes(types []string) ([]string, bool) {
+	ordered := make([]string, 0, len(monitorMediaTypes))
+	for _, kind := range monitorMediaTypes {
+		if slices.Contains(types, kind) {
+			ordered = append(ordered, kind)
+		}
+	}
+	if len(ordered) != len(types) || len(ordered) == 0 {
+		return nil, false
+	}
+	if len(ordered) == len(monitorMediaTypes) {
+		return nil, true
+	}
+	return ordered, true
+}
+
+func acceptsMediaType(types []string, kind string) bool {
+	return len(types) == 0 || slices.Contains(types, kind)
+}
+
 type monitorOptions struct {
 	Peer        Peer
 	Targets     []string
 	DeleteAfter bool
+	MediaTypes  []string `json:",omitempty"`
 }
 
 type channelMonitor struct {
@@ -186,8 +209,11 @@ func (w *worker) checkMonitor(ctx context.Context, rule channelMonitor) error {
 		}
 		tasks := make([]Task, 0, len(page.Found))
 		for _, media := range page.Found {
+			if !acceptsMediaType(rule.MediaTypes, media.MediaType) {
+				continue
+			}
 			task := Task{Kind: "download", Peer: rule.Peer, Post: media.Post, Name: media.Name,
-				Size: media.Size, Targets: rule.Targets}
+				Size: media.Size, Targets: rule.Targets, MediaTypes: rule.MediaTypes}
 			if rule.DeleteAfter {
 				task.DeleteRule = rule.Revision
 			}
@@ -311,7 +337,7 @@ func publicMonitorRef(ref string) string {
 func (d *dashboard) listMonitors(w http.ResponseWriter, r *http.Request) {
 	type view struct {
 		Key, Title, Error, Kind string
-		Targets                 []string
+		Targets, MediaTypes     []string
 		DeleteAfter, Broadcast  bool
 	}
 	result := make([]view, 0)
@@ -324,7 +350,7 @@ func (d *dashboard) listMonitors(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, rule := range rules {
 			result = append(result, view{rule.Peer.key(), rule.Peer.Title, rule.LastError, rule.Peer.Kind,
-				rule.Targets, rule.DeleteAfter, rule.Peer.Broadcast})
+				rule.Targets, rule.MediaTypes, rule.DeleteAfter, rule.Peer.Broadcast})
 		}
 	}
 	respond(w, 200, result)
@@ -335,6 +361,7 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 		Key         string
 		Targets     []string
 		DeleteAfter bool
+		MediaTypes  *[]string
 	}
 	if !readJSON(w, r, &input) {
 		return
@@ -348,6 +375,15 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 	if len(input.Key) > 256 || !d.targetsAllowed(input.Targets) {
 		problem(w, 400, errors.New("请选择会话和至少一个保存目录"))
 		return
+	}
+	var mediaTypes []string
+	if input.MediaTypes != nil {
+		var valid bool
+		mediaTypes, valid = normalizeMediaTypes(*input.MediaTypes)
+		if !valid {
+			problem(w, 400, errors.New("请选择至少一种下载类型"))
+			return
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
@@ -393,7 +429,12 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 	} else if err != nil {
 		problem(w, 500, errors.New("读取自动下载设置失败"))
 		return
-	} else if slices.Equal(rule.Targets, input.Targets) && rule.DeleteAfter == input.DeleteAfter {
+	}
+	if input.MediaTypes == nil {
+		mediaTypes = rule.MediaTypes
+	}
+	if rule.Revision != "" && slices.Equal(rule.Targets, input.Targets) && rule.DeleteAfter == input.DeleteAfter &&
+		slices.Equal(rule.MediaTypes, mediaTypes) {
 		respond(w, 200, map[string]bool{"ok": true})
 		return
 	}
@@ -405,6 +446,7 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 	}
 	expected := rule.Revision
 	rule.Targets, rule.DeleteAfter, rule.Revision = input.Targets, input.DeleteAfter, newID()
+	rule.MediaTypes = mediaTypes
 	saved, err := q.putMonitor(ctx, rule, expected)
 	if err != nil {
 		problem(w, 500, errors.New("无法保存自动下载设置"))

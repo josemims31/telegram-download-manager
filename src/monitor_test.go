@@ -32,7 +32,10 @@ func TestChannelMonitorResumesOnlyNewMessages(t *testing.T) {
 	cfg, q := fixture(t)
 	ctx := context.Background()
 	source := &monitorFixture{pages: map[int]HistoryPage{
-		0:   {Next: 103, Highest: 104, Found: []Discovered{{Post: 104, Name: "new.mp4", Size: 10}}},
+		0: {Next: 103, Highest: 105, Found: []Discovered{
+			{Post: 105, Name: "new.jpg", Size: 10, MediaType: "image"},
+			{Post: 104, Name: "new.mp4", Size: 10, MediaType: "video"},
+		}},
 		103: {Next: 101, Highest: 102, Found: []Discovered{{Post: 101, Name: "next.mp4", Size: 20}}},
 	}}
 	w := newWorker(cfg, q, source)
@@ -49,19 +52,72 @@ func TestChannelMonitorResumesOnlyNewMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	persisted, err := q.monitor(ctx, rule.Owner, rule.Peer)
-	if err != nil || persisted.Cursor != 104 || persisted.Offset != 0 {
+	if err != nil || persisted.Cursor != 105 || persisted.Offset != 0 {
 		t.Fatalf("unexpected saved cursor: %+v, %v", persisted, err)
 	}
 	if err := w.checkMonitor(ctx, persisted); err != nil {
 		t.Fatal(err)
 	}
 	tasks, err := q.snapshot(ctx)
-	if err != nil || len(tasks) != 2 {
+	if err != nil || len(tasks) != 3 {
 		t.Fatalf("unexpected queue size: %d, %v", len(tasks), err)
 	}
 	for _, task := range tasks {
-		if (task.Post != 101 && task.Post != 104) || task.Peer.ID != 12 || task.DeleteRule != "" {
+		if (task.Post != 101 && task.Post != 104 && task.Post != 105) || task.Peer.ID != 12 || task.DeleteRule != "" {
 			t.Fatalf("unexpected task: %+v", task)
+		}
+	}
+}
+
+func TestMonitorQueuesOnlySelectedMediaAndAdvancesCursor(t *testing.T) {
+	cfg, q := fixture(t)
+	ctx := context.Background()
+	source := &monitorFixture{pages: map[int]HistoryPage{
+		0: {Next: 101, Highest: 102, Found: []Discovered{
+			{Post: 102, Name: "new.jpg", Size: 10, MediaType: "image"},
+			{Post: 101, Name: "new.mp4", Size: 20, MediaType: "video"},
+		}},
+	}}
+	w := newWorker(cfg, q, source)
+	rule := channelMonitor{
+		monitorOptions: monitorOptions{Peer: Peer{Kind: "channel", ID: 12}, Targets: []string{"local"},
+			MediaTypes: []string{"video"}, DeleteAfter: true},
+		Owner: 1, Revision: newID(), Cursor: 100,
+	}
+	if saved, err := q.putMonitor(ctx, rule, ""); !saved || err != nil {
+		t.Fatal(saved, err)
+	}
+	if err := w.checkMonitor(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	persisted, err := q.monitor(ctx, rule.Owner, rule.Peer)
+	if err != nil || persisted.Cursor != 102 {
+		t.Fatalf("filtered message did not advance cursor: %+v %v", persisted, err)
+	}
+	tasks, err := q.snapshot(ctx)
+	if err != nil || len(tasks) != 1 || tasks[0].Post != 101 || tasks[0].DeleteRule != rule.Revision ||
+		!slices.Equal(tasks[0].MediaTypes, []string{"video"}) {
+		t.Fatalf("unexpected tasks: %v %v", tasks, err)
+	}
+}
+
+func TestDocumentMediaType(t *testing.T) {
+	for _, test := range []struct {
+		mime, filename, want string
+		attr                 tg.DocumentAttributeClass
+	}{
+		{mime: "image/jpeg", want: "image"},
+		{mime: "video/mp4", want: "video"},
+		{mime: "application/ogg", attr: &tg.DocumentAttributeAudio{Voice: true}, want: "audio"},
+		{mime: "application/octet-stream", filename: "photo.png", want: "image"},
+		{mime: "application/pdf", filename: "example.pdf", want: "file"},
+	} {
+		doc := &tg.Document{MimeType: test.mime}
+		if test.attr != nil {
+			doc.Attributes = []tg.DocumentAttributeClass{test.attr}
+		}
+		if got := documentMediaType(doc, test.filename); got != test.want {
+			t.Fatalf("type of %q %q = %q, want %q", test.mime, test.filename, got, test.want)
 		}
 	}
 }

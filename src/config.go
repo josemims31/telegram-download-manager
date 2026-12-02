@@ -15,15 +15,16 @@ import (
 )
 
 type Config struct {
-	Listen         string
-	WebPassword    string
-	SecureCookies  bool
-	StateDir       string
-	Telegram       TelegramConfig
-	LocalRoots     []string
-	AllowedClients []string
-	Destinations   []Destination
-	Updates        UpdateConfig
+	Listen          string
+	WebPassword     string
+	SecureCookies   bool
+	StateDir        string
+	Telegram        TelegramConfig
+	LocalRoots      []string
+	AllowedClients  []string
+	Destinations    []Destination
+	Updates         UpdateConfig
+	DownloadThreads int
 
 	defaultDestinationID string
 }
@@ -130,6 +131,9 @@ func loadConfig(filename string, demo bool) (Config, error) {
 	if err := loadWebSettings(&cfg); err != nil {
 		return cfg, err
 	}
+	if cfg.DownloadThreads == 0 {
+		cfg.DownloadThreads = 1
+	}
 	for _, d := range cfg.Destinations {
 		if d.Type == "local" && d.Path == defaultPath {
 			cfg.defaultDestinationID = d.ID
@@ -143,6 +147,9 @@ func loadConfig(filename string, demo bool) (Config, error) {
 }
 
 func validateConfig(cfg Config) error {
+	if !validDownloadThreads(cfg.DownloadThreads) {
+		return errors.New("单文件下载线程数须为 1、2 或 4")
+	}
 	if (cfg.Telegram.APIID > 0) != (cfg.Telegram.APIHash != "") || cfg.Telegram.APIID < 0 {
 		return errors.New("Telegram API ID 与 API Hash 必须同时填写")
 	}
@@ -201,6 +208,10 @@ func validateConfig(cfg Config) error {
 		}
 	}
 	return nil
+}
+
+func validDownloadThreads(n int) bool {
+	return n == 1 || n == 2 || n == 4
 }
 
 func within(base, child string) bool {

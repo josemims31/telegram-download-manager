@@ -34,9 +34,10 @@ type Task struct {
 	Locations                                                         map[string]string
 	Completed                                                         map[string]string
 	Planned                                                           map[string]Publication
-	DeleteRule                                                        string `json:",omitempty"`
-	Cleanup                                                           string `json:",omitempty"`
-	CleanupReady                                                      int64  `json:",omitempty"`
+	DeleteRule                                                        string   `json:",omitempty"`
+	Cleanup                                                           string   `json:",omitempty"`
+	CleanupReady                                                      int64    `json:",omitempty"`
+	MediaTypes                                                        []string `json:",omitempty"`
 	monitorCheck                                                      bool
 }
 
@@ -190,9 +191,9 @@ func (q *queue) position(ctx context.Context, scope string) (HistoryPosition, er
 }
 
 type Discovered struct {
-	Post int
-	Name string
-	Size int64
+	Post            int
+	Name, MediaType string
+	Size            int64
 }
 
 func (q *queue) saveHistoryPage(ctx context.Context, task Task, matches []Discovered) error {

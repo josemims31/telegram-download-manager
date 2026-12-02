@@ -449,6 +449,9 @@ func (w *worker) transfer(ctx context.Context, t *Task) error {
 	if err != nil {
 		return err
 	}
+	if !acceptsMediaType(t.MediaTypes, data.MediaType) {
+		return errors.New("附件类型已变化，不符合自动下载规则")
+	}
 	t.Name, t.Size = data.Name, data.Size
 	if err := w.queue.add(ctx, *t); err != nil {
 		return err

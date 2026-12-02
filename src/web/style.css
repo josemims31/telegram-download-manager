@@ -37,6 +37,9 @@
 #chat-options button, #local-picker-options button, #monitor-options button { justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; text-align: start; }
 .monitor-targets { margin: 8px 0; display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .monitor-targets label, .monitor-delete-option { display: flex; align-items: center; gap: 6px; }
+.monitor-types { padding: 0; margin: 8px 0; border: 0; }
+.queue-speed-total { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 0 0 8px; color: var(--muted); }
+.queue-speed-total strong, .queue-transfer { font-variant-numeric: tabular-nums; }
 #local-picker-path { overflow-wrap: anywhere; }
 * {
     box-sizing: border-box

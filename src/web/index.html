@@ -55,6 +55,7 @@
             </div>
             <a class="primary" href="#link">添加链接</a>
           </div>
+          <div class="queue-speed-total"><span>总下载速度</span><strong id="queue-total-speed">0 B/s</strong></div>
           <div id="queue-list" class="panel"></div>
         </section>
 
@@ -172,6 +173,12 @@
               <button type="button" id="add-destination">添加目录</button>
               <button type="submit" class="primary">保存目录设置</button>
             </div>
+          </form>
+          <form id="settings-download" class="panel input-panel settings-card">
+            <h2>下载</h2>
+            <label for="download-threads">单文件下载线程数</label>
+            <select id="download-threads" name="threads"><option value="1">1</option><option value="2">2</option><option value="4">4</option></select>
+            <button class="primary" type="submit">保存下载设置</button>
           </form>
           <dialog id="local-path-picker" aria-labelledby="local-picker-heading">
             <h2 id="local-picker-heading">选择本地目录</h2>

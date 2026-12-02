@@ -51,7 +51,7 @@ func (demoSource) history(_ context.Context, t Task, limit int) (HistoryPage, er
 		result.Scanned++
 		if id%2 == 0 {
 			name := fmt.Sprintf("示例资料 %d.csv", id)
-			result.Found = append(result.Found, Discovered{id, name, int64(len(demoCSV(id)))})
+			result.Found = append(result.Found, Discovered{Post: id, Name: name, Size: int64(len(demoCSV(id))), MediaType: "file"})
 		}
 	}
 	if result.Next == earliest || result.Next == 0 || result.Next == t.MinID+1 {
@@ -61,7 +61,7 @@ func (demoSource) history(_ context.Context, t Task, limit int) (HistoryPage, er
 }
 func (demoSource) media(_ context.Context, _ Peer, id int) (Media, error) {
 	data := demoCSV(id)
-	return Media{Name: fmt.Sprintf("示例资料 %d.csv", id), Size: int64(len(data)), Stream: func(ctx context.Context, w io.Writer) error {
+	return Media{Name: fmt.Sprintf("示例资料 %d.csv", id), Size: int64(len(data)), MediaType: "file", Stream: func(ctx context.Context, w io.Writer) error {
 		for start := 0; start < len(data); start += 8192 {
 			select {
 			case <-ctx.Done():

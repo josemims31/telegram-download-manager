@@ -10,8 +10,8 @@ Sign in to Telegram from the web dashboard and download message attachments your
 |---|---|
 | Download from links | Paste one Telegram message link per line and choose one or more destinations. Supports public messages, private messages your account can access, and messages in forum topics. |
 | Download message history | Pick a chat and filter by message count, date, or starting message ID. History progress is saved so you can resume after restarting. |
-| Automatic chat downloads | Under **Telegram account**, select a chat or add an accessible chat by its public username or link. Choose one or more destinations. The service checks selected chats for new attachments. You can opt to delete each original message after saving to every destination. Deletion is off by default. |
-| Download queue | Pause, retry, and remove tasks stored in SQLite. Retries skip destinations that already succeeded. Failed and canceled downloads clean up incomplete temporary files. |
+| Automatic chat downloads | Under **Telegram account**, select a chat or add an accessible chat by its public username or link. Choose one or more destinations and select images, videos, audio, or other files. You can opt to delete each original message after saving to every destination. Deletion is off by default. |
+| Download queue | See per-task download speed, total download speed, and a time-remaining countdown. Pause, retry, and remove tasks. Retries skip destinations that already succeeded. Failed and canceled downloads clean up incomplete temporary files. |
 | Download destinations | Save to multiple local, SMB, or WebDAV folders. Local and SMB writes go directly to the destination. WebDAV uploads start once the complete file has been staged locally. |
 | File manager | Browse the actual folders at each destination, including files you placed there yourself. View image thumbnails, select multiple files, download them in batches, and delete originals after confirmation. |
 
@@ -19,7 +19,7 @@ Completed downloads are kept indefinitely. Deleting a source message in Telegram
 
 ### Telegram access
 
-Sign in with your own API ID and hash. The service uses Telegram's documented MTProto user API to read history and download attachments. It uses one worker and one media connection, waits when Telegram returns `FLOOD_WAIT`, and skips content that Telegram marks as protected, view-once, or self-destructing. Telegram's terms apply to account activity.
+Sign in with your own API ID and hash. The service uses Telegram's documented MTProto user API to read history and download attachments. It processes one download task at a time, using one connection by default. Under **Settings → Download**, you can select 2 or 4 connections per file for parallel parts. It waits when Telegram returns `FLOOD_WAIT` and skips content that Telegram marks as protected, view-once, or self-destructing. Telegram's terms apply to account activity.
 
 - [Get a Telegram API ID](https://core.telegram.org/api/obtaining_api_id)
 - [Telegram API terms](https://core.telegram.org/api/terms)
@@ -88,6 +88,7 @@ The installer creates `config/config.json` from the [configuration template](con
 | `listen` | Defaults to `0.0.0.0:10007`. You can change the address and port. Behind an HTTPS reverse proxy, you can use `127.0.0.1:10007`, set `secureCookies: true`, and forward the original Host header. |
 | `telegram` | Set `apiID` and `apiHash` here or under **Settings → Telegram API**, then sign in under **Telegram account**. |
 | `destinations` | Set initial destinations here or manage them under **Settings → Download destinations**. Keep destination IDs and paths stable after adding tasks to the queue. |
+| `downloadThreads` | Threads per file. Supports 1, 2, or 4 and defaults to 1. Also available under **Settings → Download**. |
 | `localRoots` | Local roots available in the web folder picker. When empty, the picker uses the configured local download directories. |
 | `allowedClients` | Optional list of CIDR ranges allowed to access the dashboard. |
 | `updates` | Modes are `manual`, `check`, and `install`. The two automatic modes check every 24 hours. |

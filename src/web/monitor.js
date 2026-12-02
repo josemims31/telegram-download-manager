@@ -4,6 +4,7 @@
     const panel = $('channel-monitors');
     const list = $('monitor-list');
     const add = $('add-monitor');
+    const mediaTypes = { image: '图片', video: '视频', audio: '音频', file: '其他文件' };
     let loading = 0;
 
     function available() {
@@ -41,6 +42,9 @@
         const selected = rule.Targets.map(id => session.destinations.find(d => d.ID === id)?.Name || id);
         const sourceType = peerLabel(rule.Kind, rule.Broadcast);
         details.append(element('strong', rule.Title), element('span', [sourceType, selected.join('、')].filter(Boolean).join(' · '), 'muted'));
+        if (rule.MediaTypes?.length) {
+            details.append(element('span', rule.MediaTypes.map(kind => t(mediaTypes[kind])).join('、'), 'muted'));
+        }
         if (rule.DeleteAfter) details.append(element('span', t('下载后删除原消息'), 'muted'));
         const actions = element('div', undefined, 'destination-actions');
         const editor = element('form', undefined, 'destination-editor');
@@ -86,6 +90,21 @@
             label.append(input, document.createTextNode(dest.Name));
             targets.append(label);
         }
+        const types = element('fieldset', undefined, 'monitor-types');
+        types.append(element('legend', t('下载类型')));
+        const typeOptions = element('div', undefined, 'monitor-targets');
+        const selectedTypes = rule.MediaTypes || Object.keys(mediaTypes);
+        for (const [kind, text] of Object.entries(mediaTypes)) {
+            const label = element('label');
+            const input = element('input');
+            input.type = 'checkbox';
+            input.name = 'media-type';
+            input.value = kind;
+            input.checked = selectedTypes.includes(kind);
+            label.append(input, document.createTextNode(t(text)));
+            typeOptions.append(label);
+        }
+        types.append(typeOptions);
         const cleanup = element('label', undefined, 'monitor-delete-option');
         const checkbox = element('input');
         checkbox.type = 'checkbox';
@@ -99,13 +118,15 @@
         const save = element('button', t('保存'), 'primary');
         save.type = 'submit';
         saveActions.append(save);
-        editor.append(targets, cleanup, saveActions);
+        editor.append(targets, types, cleanup, saveActions);
         box.append(editor);
         submit(editor, async data => {
             const selected = data.getAll('target');
             if (!selected.length) throw new Error(t('请选择会话和至少一个保存目录'));
+            const media = data.getAll('media-type');
+            if (!media.length) throw new Error(t('请选择至少一种下载类型'));
             await request('/manage/monitors', {
-                Key: rule.Key, Targets: selected, DeleteAfter: data.has('delete-after'),
+                Key: rule.Key, Targets: selected, DeleteAfter: data.has('delete-after'), MediaTypes: media,
             }, 'PUT');
             await load();
             notice(t('设置已保存'));
