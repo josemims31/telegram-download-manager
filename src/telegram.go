@@ -63,7 +63,7 @@ type telegramSource interface {
 	resolve(context.Context, string) (Peer, error)
 	dialogs(context.Context) ([]Peer, error)
 	history(context.Context, Task, int) (HistoryPage, error)
-	media(context.Context, Peer, int) (Media, error)
+	media(context.Context, int64, Peer, int) (Media, error)
 }
 
 func parseLink(raw string) (string, int, error) {
@@ -249,6 +249,73 @@ type account struct {
 	flood           atomic.Int64
 	floodPath       string
 	downloadThreads int
+	// File limits and slots are populated while gate is held.
+	downloadLimits [2]int
+	downloadSlots  map[downloadClass]chan struct{}
+}
+
+type downloadClass struct {
+	dc, size int
+}
+
+const largeDownloadSize = 20 << 20
+
+func readDownloadLimits(cfg tg.HelpAppConfigClass) [2]int {
+	// Use one file per size class if the server does not provide a limit.
+	limits := [2]int{1, 1}
+	app, ok := cfg.(*tg.HelpAppConfig)
+	if !ok {
+		return limits
+	}
+	options, ok := app.Config.(*tg.JSONObject)
+	if !ok {
+		return limits
+	}
+	for _, field := range options.Value {
+		var class int
+		switch field.Key {
+		case "small_queue_max_active_operations_count":
+			class = 0
+		case "large_queue_max_active_operations_count":
+			class = 1
+		default:
+			continue
+		}
+		if number, ok := field.Value.(*tg.JSONNumber); ok && number.Value >= 1 {
+			limits[class] = int(min(number.Value, maxConcurrentDownloads))
+		}
+	}
+	return limits
+}
+
+func (a *account) transferSlots(ctx context.Context, c *gotd.Client, dc int, size int64) (chan struct{}, error) {
+	if a.downloadSlots == nil {
+		op, cancel := context.WithTimeout(ctx, 5*time.Second)
+		config, err := c.API().HelpGetAppConfig(op, 0)
+		cancel()
+		var flood floodError
+		if errors.As(err, &flood) {
+			return nil, flood
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		a.downloadLimits = readDownloadLimits(config)
+		a.downloadSlots = make(map[downloadClass]chan struct{})
+	}
+	if dc <= 0 {
+		dc = c.Config().ThisDC
+	}
+	class := downloadClass{dc: dc}
+	if size <= 0 || size >= largeDownloadSize {
+		class.size = 1
+	}
+	slots := a.downloadSlots[class]
+	if slots == nil {
+		slots = make(chan struct{}, a.downloadLimits[class.size])
+		a.downloadSlots[class] = slots
+	}
+	return slots, nil
 }
 
 func newAccount(ctx context.Context, cfg Config) (*account, error) {
@@ -780,14 +847,14 @@ func getAttachmentMessage(ctx context.Context, c *gotd.Client, owner int64, p Pe
 	return nil, errNoMedia
 }
 
-func (a *account) media(ctx context.Context, p Peer, id int) (Media, error) {
+func (a *account) media(ctx context.Context, owner int64, p Peer, id int) (Media, error) {
 	c, done, err := a.acquire(ctx)
 	if err != nil {
 		return Media{}, err
 	}
 	defer done()
 	state := a.state()
-	if state.Step != "ready" {
+	if state.Step != "ready" || state.ID != owner {
 		return Media{}, errLogin
 	}
 	msg, err := getAttachmentMessage(ctx, c, state.ID, p, id)
@@ -798,7 +865,20 @@ func (a *account) media(ctx context.Context, p Peer, id int) (Media, error) {
 	if loc == nil {
 		return Media{}, errNoMedia
 	}
+	slots, err := a.transferSlots(ctx, c, dc, data.Size)
+	if err != nil {
+		return Media{}, err
+	}
 	data.Stream = func(ctx context.Context, w io.Writer) error {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if current := a.state(); current.Step != "ready" || current.ID != state.ID {
+			return errLogin
+		}
 		if until := a.flood.Load(); until > time.Now().Unix() {
 			return floodError{until}
 		}
@@ -817,7 +897,7 @@ func (a *account) media(ctx context.Context, p Peer, id int) (Media, error) {
 		defer session.Close()
 		api := tg.NewClient(gotd.MiddlewareFunc(a.guard).Handle(session))
 		if threads > 1 {
-			return streamDownloadParts(ctx, api, loc, data.Size, threads, w)
+			return streamDownloadParts(ctx, api, loc, data.Size, threads, w, time.Now)
 		}
 		_, err = c.Downloader().WithAllowCDN(false).Download(api, loc).Stream(ctx, w)
 		return err

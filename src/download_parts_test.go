@@ -23,14 +23,14 @@ func TestParallelDownloadWritesOrderedParts(t *testing.T) {
 		if req.Location != loc || req.Limit != downloadPartSize || req.CDNSupported {
 			return errors.New("unexpected file request")
 		}
-		if req.Offset == 0 {
+		if req.Offset == downloadPartSize {
 			select {
 			case <-secondStarted:
 			case <-ctx.Done():
 				return ctx.Err()
 			}
 		}
-		if req.Offset == downloadPartSize {
+		if req.Offset == 2*downloadPartSize {
 			close(secondStarted)
 		}
 		end := min(int64(len(file)), req.Offset+downloadPartSize)
@@ -40,7 +40,9 @@ func TestParallelDownloadWritesOrderedParts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	var out bytes.Buffer
-	if err := streamDownloadParts(ctx, api, loc, int64(len(file)), 2, &out); err != nil {
+	now := time.Time{}
+	clock := func() time.Time { now = now.Add(time.Second); return now }
+	if err := streamDownloadParts(ctx, api, loc, int64(len(file)), 2, &out, clock); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(file, out.Bytes()) {
@@ -54,7 +56,40 @@ func TestParallelDownloadRejectsShortChunkBeforeWritingBatch(t *testing.T) {
 		return nil
 	}))
 	var out bytes.Buffer
-	if err := streamDownloadParts(context.Background(), api, &tg.InputDocumentFileLocation{ID: 1}, 2*downloadPartSize, 2, &out); err == nil || out.Len() != 0 {
+	if err := streamDownloadParts(context.Background(), api, &tg.InputDocumentFileLocation{ID: 1}, 2*downloadPartSize, 2, &out, time.Now); err == nil || out.Len() != 0 {
 		t.Fatal("invalid batch was accepted", err, out.Len())
+	}
+}
+
+func TestDownloadRampStartsAtOneAndSlowsOnThroughputDrop(t *testing.T) {
+	start := time.Now()
+	ramp := downloadRamp{threads: 1, limit: 8, started: start}
+	ramp.observe(start.Add(500*time.Millisecond), 50)
+	if ramp.threads != 1 {
+		t.Fatalf("starting rate: %d", ramp.threads)
+	}
+	for i, step := range []struct {
+		bytes   int64
+		threads int
+	}{
+		{50, 2}, {200, 4}, {400, 8}, {500, 8}, {100, 4}, {120, 8},
+	} {
+		ramp.observe(start.Add(time.Duration(i+1)*time.Second), step.bytes)
+		if ramp.threads != step.threads {
+			t.Fatalf("after %d seconds: got %d, want %d", i+1, ramp.threads, step.threads)
+		}
+	}
+}
+
+func TestDownloadLimitsUseTelegramConfigUpToLocalMaximum(t *testing.T) {
+	app := &tg.HelpAppConfig{Config: &tg.JSONObject{Value: []tg.JSONObjectValue{
+		{Key: "small_queue_max_active_operations_count", Value: &tg.JSONNumber{Value: 7}},
+		{Key: "large_queue_max_active_operations_count", Value: &tg.JSONNumber{Value: 2}},
+	}}}
+	if limits := readDownloadLimits(app); limits != [2]int{5, 2} {
+		t.Fatalf("unexpected limits: %v", limits)
+	}
+	if fallback := readDownloadLimits(nil); fallback != [2]int{1, 1} {
+		t.Fatalf("unexpected fallback: %v", fallback)
 	}
 }

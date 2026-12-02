@@ -129,9 +129,9 @@ func (q *queue) get(ctx context.Context, id string) (Task, error) {
 	return readTask(q.db.QueryRowContext(ctx, "SELECT payload FROM tasks WHERE id=?", id))
 }
 
-func (q *queue) next(ctx context.Context, owner int64) (Task, error) {
+func (q *queue) next(ctx context.Context, owner int64, kind string) (Task, error) {
 	return readTask(q.db.QueryRowContext(ctx, `SELECT payload FROM tasks WHERE state='waiting' AND ready<=?
-		AND json_extract(payload,'$.Owner')=? ORDER BY kind='history', created, id LIMIT 1`, time.Now().Unix(), owner))
+		AND json_extract(payload,'$.Owner')=? AND kind=? ORDER BY created, id LIMIT 1`, time.Now().Unix(), owner, kind))
 }
 
 func (q *queue) snapshot(ctx context.Context) ([]Task, error) {

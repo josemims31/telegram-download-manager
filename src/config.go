@@ -14,17 +14,21 @@ import (
 	"strings"
 )
 
+const defaultDownloadThreads = 8
+const maxConcurrentDownloads = 5
+
 type Config struct {
-	Listen          string
-	WebPassword     string
-	SecureCookies   bool
-	StateDir        string
-	Telegram        TelegramConfig
-	LocalRoots      []string
-	AllowedClients  []string
-	Destinations    []Destination
-	Updates         UpdateConfig
-	DownloadThreads int
+	Listen              string
+	WebPassword         string
+	SecureCookies       bool
+	StateDir            string
+	Telegram            TelegramConfig
+	LocalRoots          []string
+	AllowedClients      []string
+	Destinations        []Destination
+	Updates             UpdateConfig
+	DownloadThreads     int
+	ConcurrentDownloads int
 
 	defaultDestinationID string
 }
@@ -132,7 +136,10 @@ func loadConfig(filename string, demo bool) (Config, error) {
 		return cfg, err
 	}
 	if cfg.DownloadThreads == 0 {
-		cfg.DownloadThreads = 1
+		cfg.DownloadThreads = defaultDownloadThreads
+	}
+	if cfg.ConcurrentDownloads == 0 {
+		cfg.ConcurrentDownloads = maxConcurrentDownloads
 	}
 	for _, d := range cfg.Destinations {
 		if d.Type == "local" && d.Path == defaultPath {
@@ -148,7 +155,10 @@ func loadConfig(filename string, demo bool) (Config, error) {
 
 func validateConfig(cfg Config) error {
 	if !validDownloadThreads(cfg.DownloadThreads) {
-		return errors.New("单文件下载线程数须为 1、2 或 4")
+		return errors.New("单文件下载线程上限须为 1、2、4 或 8")
+	}
+	if cfg.ConcurrentDownloads < 1 || cfg.ConcurrentDownloads > maxConcurrentDownloads {
+		return errors.New("同时下载文件数须为 1 至 5")
 	}
 	if (cfg.Telegram.APIID > 0) != (cfg.Telegram.APIHash != "") || cfg.Telegram.APIID < 0 {
 		return errors.New("Telegram API ID 与 API Hash 必须同时填写")
@@ -211,7 +221,7 @@ func validateConfig(cfg Config) error {
 }
 
 func validDownloadThreads(n int) bool {
-	return n == 1 || n == 2 || n == 4
+	return n == 1 || n == 2 || n == 4 || n == 8
 }
 
 func within(base, child string) bool {

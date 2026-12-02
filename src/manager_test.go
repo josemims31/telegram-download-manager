@@ -31,7 +31,8 @@ import (
 func fixture(t *testing.T, extras ...Destination) (Config, *queue) {
 	t.Helper()
 	root := t.TempDir()
-	cfg := Config{Listen: "127.0.0.1:10007", WebPassword: "long-fixture-password", StateDir: filepath.Join(root, "state")}
+	cfg := Config{Listen: "127.0.0.1:10007", WebPassword: "long-fixture-password", StateDir: filepath.Join(root, "state"),
+		DownloadThreads: defaultDownloadThreads, ConcurrentDownloads: maxConcurrentDownloads}
 	cfg.Destinations = append([]Destination{{ID: "local", Name: "本地目录", Type: "local", Path: filepath.Join(root, "downloads")}}, extras...)
 	if err := prepareStorage(cfg); err != nil {
 		t.Fatal(err)
@@ -343,7 +344,7 @@ type halfwaySource struct {
 	open chan struct{}
 }
 
-func (s halfwaySource) media(context.Context, Peer, int) (Media, error) {
+func (s halfwaySource) media(context.Context, int64, Peer, int) (Media, error) {
 	return Media{Name: "unfinished.txt", Size: 100, Stream: func(ctx context.Context, w io.Writer) error {
 		if _, err := io.WriteString(w, "temporary"); err != nil {
 			return err
@@ -664,12 +665,140 @@ type countedSource struct {
 	streams atomic.Int64
 }
 
-func (s *countedSource) media(ctx context.Context, peer Peer, post int) (Media, error) {
-	media, err := s.demoSource.media(ctx, peer, post)
+func (s *countedSource) media(ctx context.Context, owner int64, peer Peer, post int) (Media, error) {
+	media, err := s.demoSource.media(ctx, owner, peer, post)
 	if err != nil {
 		return media, err
 	}
 	stream := media.Stream
 	media.Stream = func(ctx context.Context, w io.Writer) error { s.streams.Add(1); return stream(ctx, w) }
 	return media, nil
+}
+
+type simultaneousSource struct {
+	demoSource
+	started chan int
+	release chan struct{}
+}
+
+func (s simultaneousSource) media(_ context.Context, _ int64, _ Peer, post int) (Media, error) {
+	return Media{Name: "same.bin", Size: int64(post), Stream: func(ctx context.Context, out io.Writer) error {
+		if _, err := out.Write(bytes.Repeat([]byte{byte(post)}, post)); err != nil {
+			return err
+		}
+		s.started <- post
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.release:
+			return nil
+		}
+	}}, nil
+}
+
+func TestConcurrentDownloadsKeepProgressActionsAndFilesSeparate(t *testing.T) {
+	ctx := context.Background()
+	cfg, q := fixture(t)
+	source := simultaneousSource{started: make(chan int, 6), release: make(chan struct{})}
+	w := newWorker(cfg, q, source)
+	for post := 1; post <= 6; post++ {
+		if err := w.add(ctx, Task{Kind: "download", Peer: demoChats[0], Post: post, Targets: []string{"local"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launchWorker(t, w)
+	waitForStream := func() int {
+		t.Helper()
+		select {
+		case post := <-source.started:
+			return post
+		case <-time.After(5 * time.Second):
+			t.Fatal("download did not start")
+			return 0
+		}
+	}
+	paused := waitForStream()
+	for range 4 {
+		waitForStream()
+	}
+	tasks, err := q.snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, waiting := 0, 0
+	byID := map[string]Task{}
+	for _, task := range tasks {
+		byID[task.ID] = task
+		switch task.State {
+		case "running":
+			running++
+		case "waiting":
+			waiting++
+		}
+	}
+	if running != 5 || waiting != 1 {
+		t.Fatalf("queue states: %d running, %d waiting", running, waiting)
+	}
+	resp := httptest.NewRecorder()
+	(&dashboard{worker: w}).queue(resp, httptest.NewRequest(http.MethodGet, "/", nil))
+	var views []taskView
+	if err := json.Unmarshal(resp.Body.Bytes(), &views); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range views {
+		if view.State == "running" && view.Received != int64(byID[view.ID].Post) {
+			t.Fatalf("wrong per-file progress: %+v", view)
+		}
+	}
+
+	dir := cfg.Destinations[0].Path
+	orphan := ".tdm-" + newID() + ".part"
+	if err := os.WriteFile(filepath.Join(dir, orphan), []byte("orphan"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.track(ctx, "local@"+location(cfg.Destinations[0]), orphan); err != nil {
+		t.Fatal(err)
+	}
+	w.cleanTemps(ctx)
+	pending, err := filepath.Glob(filepath.Join(dir, ".tdm-*.part"))
+	if err != nil || len(pending) != 5 {
+		t.Fatalf("temporary files after cleanup: %v (%v)", pending, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, orphan)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("orphan temporary file was not cleaned", err)
+	}
+
+	for _, task := range tasks {
+		if task.Post == paused {
+			if err := w.manipulate(ctx, task.ID, "pause"); err != nil {
+				t.Fatal(err)
+			}
+			untilTask(t, q, task.ID, "paused")
+			break
+		}
+	}
+	if post := waitForStream(); post == paused {
+		t.Fatal("paused download restarted")
+	}
+	close(source.release)
+	filenames := map[string]bool{}
+	for _, task := range tasks {
+		if task.Post == paused {
+			continue
+		}
+		done := untilTask(t, q, task.ID, "done")
+		filename := done.Completed["local"]
+		if filenames[filename] {
+			t.Fatalf("two tasks published to %s", filename)
+		}
+		filenames[filename] = true
+		content, err := os.ReadFile(filepath.Join(dir, filename))
+		if err != nil || !bytes.Equal(content, bytes.Repeat([]byte{byte(task.Post)}, task.Post)) {
+			t.Fatalf("unexpected final file %s: %v (%v)", filename, content, err)
+		}
+	}
+	pending, err = filepath.Glob(filepath.Join(dir, ".tdm-*.part"))
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("temporary files after all tasks stopped: %v (%v)", pending, err)
+	}
 }

@@ -19,7 +19,7 @@ Completed downloads are kept indefinitely. Deleting a source message in Telegram
 
 ### Telegram access
 
-Sign in with your own API ID and hash. The service uses Telegram's documented MTProto user API to read history and download attachments. It processes one download task at a time, using one connection by default. Under **Settings → Download**, you can select 2 or 4 connections per file for parallel parts. It waits when Telegram returns `FLOOD_WAIT` and skips content that Telegram marks as protected, view-once, or self-destructing. Telegram's terms apply to account activity.
+Sign in with your own API ID and hash. The service uses Telegram's documented MTProto user API to read history and download attachments. By default, up to five files download at once. Each file starts on one connection and scales up to eight based on throughput. You can adjust both limits under **Settings → Download**. Downloads from the same Telegram data center also follow server-configured concurrency limits. It waits when Telegram returns `FLOOD_WAIT` and skips content that Telegram marks as protected, view-once, or self-destructing. Telegram's terms apply to account activity.
 
 - [Get a Telegram API ID](https://core.telegram.org/api/obtaining_api_id)
 - [Telegram API terms](https://core.telegram.org/api/terms)
@@ -88,7 +88,8 @@ The installer creates `config/config.json` from the [configuration template](con
 | `listen` | Defaults to `0.0.0.0:10007`. You can change the address and port. Behind an HTTPS reverse proxy, you can use `127.0.0.1:10007`, set `secureCookies: true`, and forward the original Host header. |
 | `telegram` | Set `apiID` and `apiHash` here or under **Settings → Telegram API**, then sign in under **Telegram account**. |
 | `destinations` | Set initial destinations here or manage them under **Settings → Download destinations**. Keep destination IDs and paths stable after adding tasks to the queue. |
-| `downloadThreads` | Threads per file. Supports 1, 2, or 4 and defaults to 1. Also available under **Settings → Download**. |
+| `downloadThreads` | Max download connections per file. Supports 1, 2, 4, or 8 and defaults to 8 when unset. Also available under **Settings → Download**. |
+| `concurrentDownloads` | Max files downloaded simultaneously, from 1 to 5. Defaults to 5. Also available under **Settings → Download**. |
 | `localRoots` | Local roots available in the web folder picker. When empty, the picker uses the configured local download directories. |
 | `allowedClients` | Optional list of CIDR ranges allowed to access the dashboard. |
 | `updates` | Modes are `manual`, `check`, and `install`. The two automatic modes check every 24 hours. |

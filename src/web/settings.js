@@ -141,7 +141,8 @@
             for (const field of form.querySelectorAll('input, button')) field.disabled = settings.demo;
             $('destination-settings-list').replaceChildren();
             settings.destinations.forEach(addRow);
-            $('download-threads').value = settings.downloadThreads || 1;
+            $('download-threads').value = settings.downloadThreads || 8;
+            $('concurrent-downloads').value = settings.concurrentDownloads || 5;
             const mode = $('settings-update-mode');
             mode.value = settings.updateMode;
             mode.querySelector('option[value="install"]').disabled = !settings.canInstall;
@@ -168,6 +169,7 @@
                 if (params.Destinations && current.destinations.map(row => row.ID).join() !== params.Destinations.map(row => row.ID).join()) continue;
                 if (params.UpdateMode && current.updateMode !== params.UpdateMode) continue;
                 if (params.DownloadThreads && current.downloadThreads !== params.DownloadThreads) continue;
+                if (params.ConcurrentDownloads && current.concurrentDownloads !== params.ConcurrentDownloads) continue;
                 if (i < 3) continue;
                 await start();
                 notice(t('设置已保存'));
@@ -199,6 +201,8 @@
         await save({ Destinations: destinations });
     });
     submit($('settings-updates'), async () => save({ UpdateMode: $('settings-update-mode').value }));
-    submit($('settings-download'), async form => save({ DownloadThreads: Number(form.get('threads')) }));
+    submit($('settings-download'), async form => save({
+        DownloadThreads: Number(form.get('threads')), ConcurrentDownloads: Number(form.get('files')),
+    }));
     document.addEventListener('settings-open', loadSettings);
 })();

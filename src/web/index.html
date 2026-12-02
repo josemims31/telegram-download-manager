@@ -176,8 +176,10 @@
           </form>
           <form id="settings-download" class="panel input-panel settings-card">
             <h2>下载</h2>
-            <label for="download-threads">单文件下载线程数</label>
-            <select id="download-threads" name="threads"><option value="1">1</option><option value="2">2</option><option value="4">4</option></select>
+            <label for="download-threads">单文件下载线程上限</label>
+            <select id="download-threads" name="threads"><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="8">8</option></select>
+            <label for="concurrent-downloads">同时下载文件数</label>
+            <select id="concurrent-downloads" name="files"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select>
             <button class="primary" type="submit">保存下载设置</button>
           </form>
           <dialog id="local-path-picker" aria-labelledby="local-picker-heading">

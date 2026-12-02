@@ -3,7 +3,8 @@
   "webPassword": "替换为专用的长密码",
   "secureCookies": false,
   "stateDir": "../data/state",
-  "downloadThreads": 1,
+  "downloadThreads": 8,
+  "concurrentDownloads": 5,
   "telegram": {
     "apiID": 0,
     "apiHash": ""

@@ -59,7 +59,7 @@ func (demoSource) history(_ context.Context, t Task, limit int) (HistoryPage, er
 	}
 	return result, nil
 }
-func (demoSource) media(_ context.Context, _ Peer, id int) (Media, error) {
+func (demoSource) media(_ context.Context, _ int64, _ Peer, id int) (Media, error) {
 	data := demoCSV(id)
 	return Media{Name: fmt.Sprintf("示例资料 %d.csv", id), Size: int64(len(data)), MediaType: "file", Stream: func(ctx context.Context, w io.Writer) error {
 		for start := 0; start < len(data); start += 8192 {

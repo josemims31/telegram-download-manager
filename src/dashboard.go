@@ -244,10 +244,6 @@ func (d *dashboard) queue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.worker.mu.Lock()
-	active := d.worker.active
-	received := d.worker.bytes.Load()
-	phase := d.worker.phase.Load().(string)
-	d.worker.mu.Unlock()
 	result := make([]taskView, 0, len(taskList))
 	for _, t := range taskList {
 		view := taskView{ID: t.ID, Kind: t.Kind, Name: t.Name, Source: t.Peer.Title, State: t.State, Error: t.Error,
@@ -259,12 +255,13 @@ func (d *dashboard) queue(w http.ResponseWriter, r *http.Request) {
 		if view.Name == "" {
 			view.Name = view.Source
 		}
-		if active == t.ID {
-			view.Received = received
-			view.Phase = phase
+		if active := d.worker.active[t.ID]; t.State == "running" && active != nil {
+			view.Received = active.bytes.Load()
+			view.Phase = active.phase.Load().(string)
 		}
 		result = append(result, view)
 	}
+	d.worker.mu.Unlock()
 	respond(w, 200, result)
 }
 func (d *dashboard) queueAction(w http.ResponseWriter, r *http.Request) {

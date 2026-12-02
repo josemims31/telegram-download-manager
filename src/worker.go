@@ -22,19 +22,26 @@ import (
 )
 
 type worker struct {
-	cfg            Config
-	queue          *queue
-	source         telegramSource
-	targets        map[string]Destination
-	stage          Destination
-	wake           chan struct{}
-	monitorWake    chan struct{}
-	monitorMu      sync.Mutex
-	mu             sync.Mutex
-	active, action string
-	cancel         context.CancelFunc
-	bytes          atomic.Int64
-	phase          atomic.Value
+	cfg         Config
+	queue       *queue
+	source      telegramSource
+	targets     map[string]Destination
+	stage       Destination
+	wake        chan struct{}
+	monitorWake chan struct{}
+	monitorMu   sync.Mutex
+	mu          sync.Mutex
+	active      map[string]*activeTask
+	tempMu      sync.Mutex
+	activeTemps map[string]bool
+	publishLock map[string]*sync.Mutex
+}
+
+type activeTask struct {
+	cancel context.CancelFunc
+	action string
+	bytes  atomic.Int64
+	phase  atomic.Value
 }
 
 func location(d Destination) string {
@@ -43,12 +50,15 @@ func location(d Destination) string {
 }
 
 func newWorker(cfg Config, q *queue, src telegramSource) *worker {
-	w := &worker{cfg: cfg, queue: q, source: src, targets: map[string]Destination{}, wake: make(chan struct{}, 1),
-		monitorWake: make(chan struct{}, 1),
-		stage:       Destination{ID: "@stage", Type: "local", Path: filepath.Join(cfg.StateDir, "staging")}}
-	w.phase.Store("")
+	w := &worker{
+		cfg: cfg, queue: q, source: src, targets: map[string]Destination{},
+		wake: make(chan struct{}, 1), monitorWake: make(chan struct{}, 1),
+		stage:  Destination{ID: "@stage", Type: "local", Path: filepath.Join(cfg.StateDir, "staging")},
+		active: map[string]*activeTask{}, activeTemps: map[string]bool{}, publishLock: map[string]*sync.Mutex{},
+	}
 	for _, d := range cfg.Destinations {
 		w.targets[d.ID] = d
+		w.publishLock[d.ID] = new(sync.Mutex)
 	}
 	return w
 }
@@ -112,9 +122,9 @@ func (w *worker) manipulate(ctx context.Context, id, op string) error {
 	}
 	switch op {
 	case "pause", "cancel", "delete":
-		if t.State == "running" && w.active == id {
-			w.action = op
-			w.cancel()
+		if active := w.active[id]; t.State == "running" && active != nil {
+			active.action = op
+			active.cancel()
 			return nil
 		}
 		if op == "delete" {
@@ -142,45 +152,59 @@ func (w *worker) manipulate(ctx context.Context, id, op string) error {
 	return nil
 }
 
-func (w *worker) claim(ctx context.Context, owner int64) (Task, context.Context, error) {
+func (w *worker) claim(ctx context.Context, owner int64, kind string) (Task, context.Context, *activeTask, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	t, err := w.queue.next(ctx, owner)
+	t, err := w.queue.next(ctx, owner, kind)
 	if err != nil {
-		return t, nil, err
+		return t, nil, nil, err
 	}
 	t.State, t.Error = "running", ""
 	if err := w.queue.add(ctx, t); err != nil {
-		return t, nil, err
+		return t, nil, nil, err
 	}
 	op, cancel := context.WithCancel(ctx)
-	w.active, w.action, w.cancel = t.ID, "", cancel
-	w.bytes.Store(0)
-	w.phase.Store("")
-	return t, op, nil
+	active := &activeTask{cancel: cancel}
+	active.phase.Store("")
+	w.active[t.ID] = active
+	return t, op, active, nil
 }
 
 func (w *worker) loop(ctx context.Context) {
+	var group sync.WaitGroup
+	group.Go(func() { w.runQueue(ctx, "download", w.cfg.ConcurrentDownloads, w.wake) })
+	group.Go(func() { w.runQueue(ctx, "history", 1, nil) })
+	group.Go(func() { w.maintain(ctx) })
+	group.Wait()
+}
+
+func (w *worker) runQueue(ctx context.Context, kind string, limit int, wake <-chan struct{}) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	var swept time.Time
+	var jobs sync.WaitGroup
+	defer jobs.Wait()
+	done := make(chan struct{}, limit)
+	running := 0
 	for ctx.Err() == nil {
-		if time.Since(swept) > time.Minute {
-			w.cleanTemps(ctx)
-			swept = time.Now()
-		}
-		if state := w.source.state(); state.Step == "ready" {
-			w.cleanSourceMessage(ctx, state.ID)
-			t, op, err := w.claim(ctx, state.ID)
+		if state := w.source.state(); running < limit && state.Step == "ready" {
+			t, op, active, err := w.claim(ctx, state.ID, kind)
 			if err == nil {
-				checkpoint := t
-				var page []Discovered
-				if t.Kind == "history" {
-					page, err = w.scanHistory(op, &t)
-				} else {
-					err = w.transfer(op, &t)
-				}
-				w.finish(ctx, t, checkpoint, page, err)
+				running++
+				jobs.Go(func() {
+					checkpoint := t
+					var page []Discovered
+					var cause error
+					if kind == "history" {
+						page, cause = w.scanHistory(op, &t)
+					} else {
+						cause = w.transfer(op, &t, active)
+					}
+					w.finish(ctx, t, checkpoint, page, cause, active)
+					if len(page) > 0 && cause == nil {
+						w.signal()
+					}
+					done <- struct{}{}
+				})
 				continue
 			}
 			if !errors.Is(err, sql.ErrNoRows) && ctx.Err() == nil {
@@ -190,21 +214,43 @@ func (w *worker) loop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-done:
+			running--
 		case <-ticker.C:
-		case <-w.wake:
+		case <-wake:
 		}
 	}
 }
 
-func (w *worker) finish(parent context.Context, t, checkpoint Task, page []Discovered, cause error) {
+func (w *worker) maintain(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	var swept time.Time
+	for ctx.Err() == nil {
+		if time.Since(swept) >= time.Minute {
+			w.cleanTemps(ctx)
+			swept = time.Now()
+		}
+		if state := w.source.state(); state.Step == "ready" {
+			w.cleanSourceMessage(ctx, state.ID)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (w *worker) finish(parent context.Context, t, checkpoint Task, page []Discovered, cause error, active *activeTask) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.cancel()
-	defer func() { w.active, w.action, w.cancel = "", "", nil }()
+	active.cancel()
+	defer delete(w.active, t.ID)
 	ctx, stop := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
 	defer stop()
 	var err error
-	switch w.action {
+	switch active.action {
 	case "delete":
 		err = w.queue.remove(ctx, t.ID)
 	case "pause", "cancel":
@@ -212,7 +258,7 @@ func (w *worker) finish(parent context.Context, t, checkpoint Task, page []Disco
 			t = checkpoint
 		}
 		t.State = "paused"
-		if w.action == "cancel" {
+		if active.action == "cancel" {
 			t.State = "canceled"
 		}
 		err = w.queue.add(ctx, t)
@@ -287,6 +333,12 @@ func (w *worker) cleanTemps(ctx context.Context) {
 		if !ok || !tempName.MatchString(item.name) {
 			continue
 		}
+		w.tempMu.Lock()
+		inUse := w.activeTemps[item.name]
+		w.tempMu.Unlock()
+		if inUse {
+			continue
+		}
 		op, cancel := context.WithTimeout(ctx, 25*time.Second)
 		v, err := openVolume(op, cfg)
 		if err == nil {
@@ -300,7 +352,25 @@ func (w *worker) cleanTemps(ctx context.Context) {
 	}
 }
 
+func (w *worker) trackTemp(ctx context.Context, key, name string) error {
+	w.tempMu.Lock()
+	w.activeTemps[name] = true
+	w.tempMu.Unlock()
+	if err := w.queue.track(ctx, key, name); err != nil {
+		w.releaseTemp(name)
+		return err
+	}
+	return nil
+}
+
+func (w *worker) releaseTemp(name string) {
+	w.tempMu.Lock()
+	delete(w.activeTemps, name)
+	w.tempMu.Unlock()
+}
+
 func (w *worker) dropTemp(ctx context.Context, v volume, key, name string) {
+	defer w.releaseTemp(name)
 	err := v.remove(ctx, name)
 	if err == nil || errors.Is(err, os.ErrNotExist) {
 		_ = w.queue.untrack(ctx, key, name)
@@ -317,7 +387,7 @@ type targetWrite struct {
 
 func (w *worker) makeTemp(ctx context.Context, v volume, key string) (fileWriter, string, error) {
 	name := ".tdm-" + newID() + ".part"
-	if err := w.queue.track(ctx, key, name); err != nil {
+	if err := w.trackTemp(ctx, key, name); err != nil {
 		return nil, "", err
 	}
 	f, err := v.create(ctx, name)
@@ -352,7 +422,7 @@ func (f fanout) Write(p []byte) (int, error) {
 	return f.digest.Write(p)
 }
 
-func (w *worker) transfer(ctx context.Context, t *Task) error {
+func (w *worker) transfer(ctx context.Context, t *Task, active *activeTask) error {
 	if t.Peer.Kind == "" {
 		p, err := w.source.resolve(ctx, t.Input)
 		if err != nil {
@@ -445,7 +515,7 @@ func (w *worker) transfer(ctx context.Context, t *Task) error {
 	if len(pipes) == 0 {
 		return transferErrors(targets)
 	}
-	data, err := w.source.media(ctx, t.Peer, t.Post)
+	data, err := w.source.media(ctx, t.Owner, t.Peer, t.Post)
 	if err != nil {
 		return err
 	}
@@ -456,13 +526,13 @@ func (w *worker) transfer(ctx context.Context, t *Task) error {
 	if err := w.queue.add(ctx, *t); err != nil {
 		return err
 	}
-	w.phase.Store("下载")
+	active.phase.Store("下载")
 	h := sha256.New()
-	err = data.Stream(ctx, fanout{pipes, h, &w.bytes})
+	err = data.Stream(ctx, fanout{pipes, h, &active.bytes})
 	if err != nil {
 		return err
 	}
-	size := w.bytes.Load()
+	size := active.bytes.Load()
 	if data.Size > 0 && size != data.Size {
 		return errors.New("Telegram 返回的文件长度与附件信息不匹配")
 	}
@@ -473,7 +543,7 @@ func (w *worker) transfer(ctx context.Context, t *Task) error {
 		target.err = errors.Join(target.err, target.file.Close())
 		target.file = nil
 	}
-	w.phase.Store("保存")
+	active.phase.Store("保存")
 	digest := hex.EncodeToString(h.Sum(nil))
 	for _, target := range targets {
 		id := target.dst.ID
@@ -491,7 +561,7 @@ func (w *worker) transfer(ctx context.Context, t *Task) error {
 			target.name = ".tdm-" + newID() + ".part"
 			file, err := os.Open(stageLocalPath)
 			if err == nil {
-				if err = w.queue.track(ctx, target.key, target.name); err == nil {
+				if err = w.trackTemp(ctx, target.key, target.name); err == nil {
 					err = dav.put(ctx, target.name, file, size)
 				}
 				file.Close()
@@ -546,6 +616,9 @@ func checkPublication(ctx context.Context, v volume, p Publication) (bool, error
 
 func (w *worker) publish(ctx context.Context, t *Task, d *targetWrite, size int64, digest string) error {
 	id := d.dst.ID
+	lock := w.publishLock[id]
+	lock.Lock()
+	defer lock.Unlock()
 	ext := path.Ext(t.Name)
 	stem := strings.TrimSuffix(t.Name, ext)
 	for i := 1; i <= 9999; i++ {
