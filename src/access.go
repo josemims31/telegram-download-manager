@@ -39,15 +39,40 @@ func requestAccess(r *http.Request, trusted []netip.Prefix) (clientAccess, bool)
 		(r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		return access, true
 	}
-	// The trusted proxy replaces both headers with a single address and scheme.
-	if len(forwarded) != 1 || len(protocol) != 1 || protocol[0] != "http" && protocol[0] != "https" {
+	// The immediate trusted proxy sets the scheme and appends its client's address.
+	if len(protocol) != 1 || protocol[0] != "http" && protocol[0] != "https" {
 		return clientAccess{}, false
 	}
-	ip, err := netip.ParseAddr(strings.TrimSpace(forwarded[0]))
-	if err != nil || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
-		return clientAccess{}, false
+	ip, ok := forwardedClientIP(forwarded, trusted)
+	return clientAccess{ip, protocol[0] == "https"}, ok
+}
+
+func forwardedClientIP(values []string, trusted []netip.Prefix) (netip.Addr, bool) {
+	var closest netip.Addr
+	for i := len(values) - 1; i >= 0; i-- {
+		value := values[i]
+		for {
+			comma := strings.LastIndexByte(value, ',')
+			ip, err := netip.ParseAddr(strings.TrimSpace(value[comma+1:]))
+			zone := ip.Zone()
+			ip = ip.Unmap()
+			if err != nil || zone != "" || ip.IsUnspecified() || ip.IsMulticast() {
+				return netip.Addr{}, false
+			}
+			if !containsIP(trusted, ip) {
+				return ip, true
+			}
+			if !closest.IsValid() {
+				closest = ip
+			}
+			if comma < 0 {
+				break
+			}
+			value = value[:comma]
+		}
 	}
-	return clientAccess{ip.Unmap(), protocol[0] == "https"}, true
+	// If every hop is trusted, use the address asserted by the immediate proxy.
+	return closest, closest.IsValid()
 }
 
 func (a clientAccess) private() bool {

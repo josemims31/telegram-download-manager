@@ -12,9 +12,9 @@ import (
 
 func TestDashboardTransportAndTrustedProxy(t *testing.T) {
 	for _, test := range []struct {
-		name, peer, forwarded, protocol, origin string
-		trusted, restrict, secureCookie         bool
-		want                                    int
+		name, peer, forwarded, forwardedPrefix, protocol, origin string
+		trusted, upstreamTrusted, restrict, secureCookie         bool
+		want                                                     int
 	}{
 		{name: "LAN HTTP login", peer: "192.168.10.4:4000", origin: "http://example.com", want: 200},
 		{name: "public HTTP denied", peer: "198.51.100.12:4000", origin: "http://example.com", want: 403},
@@ -22,7 +22,12 @@ func TestDashboardTransportAndTrustedProxy(t *testing.T) {
 		{name: "trusted HTTPS login", peer: "127.0.0.1:4000", forwarded: "198.51.100.12", protocol: "https", origin: "https://example.com", trusted: true, restrict: true, secureCookie: true, want: 200},
 		{name: "client ACL after forwarding", peer: "127.0.0.1:4000", forwarded: "198.51.100.13", protocol: "https", origin: "https://example.com", trusted: true, restrict: true, want: 403},
 		{name: "trusted peer requires headers", peer: "127.0.0.1:4000", origin: "http://example.com", trusted: true, want: 403},
-		{name: "multiple forwarded addresses rejected", peer: "127.0.0.1:4000", forwarded: "198.51.100.12, 10.0.0.8", protocol: "https", origin: "https://example.com", trusted: true, want: 403},
+		{name: "client supplied prefix does not bypass ACL", peer: "127.0.0.1:4000", forwarded: "198.51.100.12, 198.51.100.13", protocol: "https", origin: "https://example.com", trusted: true, restrict: true, want: 403},
+		{name: "nginx appends client to supplied prefix", peer: "127.0.0.1:4000", forwarded: "untrusted value, 198.51.100.12", protocol: "https", origin: "https://example.com", trusted: true, restrict: true, secureCookie: true, want: 200},
+		{name: "trusted upstream proxy with multiple header lines", peer: "127.0.0.1:4000", forwardedPrefix: "198.51.100.12", forwarded: "10.0.0.8", protocol: "https", origin: "https://example.com", trusted: true, upstreamTrusted: true, restrict: true, secureCookie: true, want: 200},
+		{name: "unknown upstream remains the client boundary", peer: "127.0.0.1:4000", forwardedPrefix: "198.51.100.12", forwarded: "10.0.0.8", protocol: "https", origin: "https://example.com", trusted: true, restrict: true, want: 403},
+		{name: "invalid closest address rejected", peer: "127.0.0.1:4000", forwarded: "198.51.100.12, invalid", protocol: "https", origin: "https://example.com", trusted: true, restrict: true, want: 403},
+		{name: "ambiguous forwarded scheme rejected", peer: "127.0.0.1:4000", forwarded: "198.51.100.12, 10.0.0.8", protocol: "https, http", origin: "https://example.com", trusted: true, upstreamTrusted: true, want: 403},
 		{name: "HTTP proxy cannot carry a public login", peer: "127.0.0.1:4000", forwarded: "198.51.100.12", protocol: "http", origin: "http://example.com", trusted: true, want: 403},
 		{name: "origin scheme must match", peer: "127.0.0.1:4000", forwarded: "198.51.100.12", protocol: "https", origin: "http://example.com", trusted: true, want: 403},
 	} {
@@ -30,6 +35,9 @@ func TestDashboardTransportAndTrustedProxy(t *testing.T) {
 			cfg := Config{WebPassword: "an-isolated-test-password"}
 			if test.trusted {
 				cfg.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
+			}
+			if test.upstreamTrusted {
+				cfg.TrustedProxies = append(cfg.TrustedProxies, netip.MustParsePrefix("10.0.0.8/32"))
 			}
 			if test.restrict {
 				cfg.AllowedClients = []netip.Prefix{netip.MustParsePrefix("198.51.100.12/32")}
@@ -39,8 +47,11 @@ func TestDashboardTransportAndTrustedProxy(t *testing.T) {
 			r.RemoteAddr = test.peer
 			r.Header.Set("Content-Type", "application/json")
 			r.Header.Set("Origin", test.origin)
+			if test.forwardedPrefix != "" {
+				r.Header.Add("X-Forwarded-For", test.forwardedPrefix)
+			}
 			if test.forwarded != "" {
-				r.Header.Set("X-Forwarded-For", test.forwarded)
+				r.Header.Add("X-Forwarded-For", test.forwarded)
 				r.Header.Set("X-Forwarded-Proto", test.protocol)
 			}
 			w := httptest.NewRecorder()
@@ -88,6 +99,14 @@ func TestDashboardLimitsOnlyLoginAttempts(t *testing.T) {
 	handler.ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("health returned %d", w.Code)
+	}
+}
+
+func TestForwardedClientIPFallsBackToImmediateProxyAssertion(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32"), netip.MustParsePrefix("10.0.0.8/32")}
+	ip, ok := forwardedClientIP([]string{"127.0.0.1, 10.0.0.8"}, trusted)
+	if !ok || ip != netip.MustParseAddr("10.0.0.8") {
+		t.Fatalf("fallback address = %v, valid = %t", ip, ok)
 	}
 }
 
