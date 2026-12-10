@@ -3,7 +3,7 @@ set -Eeuo pipefail
 umask 077
 
 project=/opt/telegram-download-manager
-service=telegram-download-manager.service
+service=tdm.service
 unit=/etc/systemd/system/$service
 service_user=telegram-download-manager
 receipt=$project/.installed
@@ -48,7 +48,8 @@ done
 if [[ -e $receipt ]]; then
     [[ -f $receipt && ! -L $receipt && $(stat -c '%u' "$receipt") == 0 &&
         $(cat "$receipt") == "$service" ]] || fail 'Unrecognized installation marker.'
-elif [[ -e $project || -e $unit || -L $unit ]]; then
+elif [[ -e $project || -e $unit || -L $unit || -e $unit.d || -L $unit.d ]] ||
+    [[ $action == install && $(systemctl show -p LoadState --value "$service" 2>/dev/null) != not-found ]]; then
     fail 'An existing directory or service is outside the scope of this installer.'
 elif [[ $action == uninstall ]]; then
     printf 'Telegram Download Manager is already uninstalled.\n'

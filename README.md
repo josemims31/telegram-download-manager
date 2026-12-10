@@ -44,29 +44,29 @@ rm -f "$installer"
 
 ### systemd 服务管理
 
-服务名称为 `telegram-download-manager.service`。安装完成后，服务会自动启动并设为开机自启。
+服务名称为 `tdm.service`。安装完成后，服务会自动启动并设为开机自启。
 
 ```sh
 # 查看服务状态
-sudo systemctl status telegram-download-manager
+sudo systemctl status tdm
 
 # 启动、停止、重启服务
-sudo systemctl start telegram-download-manager
-sudo systemctl stop telegram-download-manager
-sudo systemctl restart telegram-download-manager
+sudo systemctl start tdm
+sudo systemctl stop tdm
+sudo systemctl restart tdm
 
 # 启用、取消开机自启
-sudo systemctl enable telegram-download-manager
-sudo systemctl disable telegram-download-manager
+sudo systemctl enable tdm
+sudo systemctl disable tdm
 
 # 查看是否已启用开机自启
-systemctl is-enabled telegram-download-manager
+systemctl is-enabled tdm
 
 # 立即启动并设为开机自启
-sudo systemctl enable --now telegram-download-manager
+sudo systemctl enable --now tdm
 
 # 查看服务日志
-sudo journalctl -u telegram-download-manager
+sudo journalctl -u tdm
 ```
 
 ### 前台运行
@@ -74,7 +74,7 @@ sudo journalctl -u telegram-download-manager
 一键安装已提供可执行文件。如需在终端前台运行，先停止 systemd 服务，再用服务账号启动。
 
 ```sh
-sudo systemctl stop telegram-download-manager
+sudo systemctl stop tdm
 cd /opt/telegram-download-manager
 sudo -u telegram-download-manager ./tdm serve
 ```
@@ -108,7 +108,7 @@ SMB 使用原生签名连接，目标共享及子目录应已存在。WebDAV 需
 
 网页保存的 API、目录和更新策略存放在权限为 0600 的 `stateDir/web-settings.json`。保存后会重新加载服务并恢复待处理任务。管理密码、监听地址、客户端网段和更新信任公钥由主配置文件维护。界面语言支持简体中文和 English，可在设置中切换。
 
-需要调整监听地址、端口或密码时，编辑 `/opt/telegram-download-manager/config/config.json` 后执行 `sudo systemctl restart telegram-download-manager`。
+需要调整监听地址、端口或密码时，编辑 `/opt/telegram-download-manager/config/config.json` 后执行 `sudo systemctl restart tdm`。
 
 | 目录或文件 | 用途 |
 |---|---|
@@ -117,7 +117,7 @@ SMB 使用原生签名连接，目标共享及子目录应已存在。WebDAV 需
 | `data/state/` | 数据库、Telegram 会话及软件更新 |
 | `tmp/` | 等待写入目标的下载暂存文件 |
 | `data/downloads/` | 默认的本地下载目录 |
-| `/etc/systemd/system/telegram-download-manager.service` | 系统服务及开机启动入口 |
+| `/etc/systemd/system/tdm.service` | 系统服务及开机启动入口 |
 
 在「设置 → 保存目录 → 编辑」中，可以为本地目录和 SMB 单独开启「先暂存到本地」。系统已挂载的 NFS 可以作为本地目录使用。请先挂载再在后台添加。若直接编辑配置文件，可在该目录设 `requireNetworkMount: true`，挂载不可用时任务会报错。WebDAV 始终先暂存。配置文件可为目录设置 `stageBeforeSaving: true`。暂存文件放在安装目录的 `tmp/`，与 `data/`、`config/` 同级。文件写入所有目标后清理暂存。同名文件自动编号。目标写入失败时可以重试，程序会复用已完整下载的暂存文件。
 
@@ -125,7 +125,7 @@ SMB 使用原生签名连接，目标共享及子目录应已存在。WebDAV 需
 
 保存新增本地目录或修改本地路径时，后台会以服务身份测试写入。失败时会提示权限原因及相应的授权命令或 systemd 配置。
 
-服务以专用系统用户运行。需要写入其他本地目录时，给服务用户相应权限，再通过 `systemctl edit telegram-download-manager` 为该目录添加 `ReadWritePaths`。
+服务以专用系统用户运行。需要写入其他本地目录时，给服务用户相应权限，再通过 `systemctl edit tdm` 为该目录添加 `ReadWritePaths`。
 
 ### 预览
 
@@ -145,7 +145,7 @@ SMB 使用原生签名连接，目标共享及子目录应已存在。WebDAV 需
 }
 ```
 
-首次配置公钥后，执行 `sudo systemctl restart telegram-download-manager` 加载配置。然后在网页中选择并保存「每日自动检查并安装」。也可以点「立即检查」，再点「安装」更新到检测到的版本。安装时会校验签名、版本、架构、大小和哈希，然后重启服务。新版本未通过启动检查时会回退。
+首次配置公钥后，执行 `sudo systemctl restart tdm` 加载配置。然后在网页中选择并保存「每日自动检查并安装」。也可以点「立即检查」，再点「安装」更新到检测到的版本。安装时会校验签名、版本、架构、大小和哈希，然后重启服务。新版本未通过启动检查时会回退。
 
 ## 卸载
 

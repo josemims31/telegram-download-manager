@@ -57,9 +57,9 @@ func localWriteProblem(path string, network bool, err error) directoryProblem {
 		if canShowCommands {
 			unitPath := strconv.Quote("-" + strings.ReplaceAll(path, "%", "%%"))
 			result.Commands = []string{
-				"sudo systemctl edit telegram-download-manager",
+				"sudo systemctl edit tdm",
 				"[Service]\nReadWritePaths=" + unitPath,
-				"sudo systemctl restart telegram-download-manager",
+				"sudo systemctl restart tdm",
 			}
 		}
 	case errors.Is(err, os.ErrPermission):

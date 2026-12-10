@@ -44,29 +44,29 @@ After installation, open `http://<server-ip>:10007/`.
 
 ### Manage the systemd service
 
-The service is named `telegram-download-manager.service`. The installer starts it and enables startup at boot.
+The service is named `tdm.service`. The installer starts it and enables startup at boot.
 
 ```sh
 # View service status
-sudo systemctl status telegram-download-manager
+sudo systemctl status tdm
 
 # Start, stop, or restart the service
-sudo systemctl start telegram-download-manager
-sudo systemctl stop telegram-download-manager
-sudo systemctl restart telegram-download-manager
+sudo systemctl start tdm
+sudo systemctl stop tdm
+sudo systemctl restart tdm
 
 # Enable or disable startup at boot
-sudo systemctl enable telegram-download-manager
-sudo systemctl disable telegram-download-manager
+sudo systemctl enable tdm
+sudo systemctl disable tdm
 
 # Check whether startup at boot is enabled
-systemctl is-enabled telegram-download-manager
+systemctl is-enabled tdm
 
 # Start now and enable startup at boot
-sudo systemctl enable --now telegram-download-manager
+sudo systemctl enable --now tdm
 
 # View service logs
-sudo journalctl -u telegram-download-manager
+sudo journalctl -u tdm
 ```
 
 ### Run in the foreground
@@ -74,7 +74,7 @@ sudo journalctl -u telegram-download-manager
 The installer provides the executable. To run it in the foreground, stop the systemd service first and start it as the service user.
 
 ```sh
-sudo systemctl stop telegram-download-manager
+sudo systemctl stop tdm
 cd /opt/telegram-download-manager
 sudo -u telegram-download-manager ./tdm serve
 ```
@@ -108,7 +108,7 @@ For SMB, create the share and target folder first. For WebDAV, create the target
 
 Telegram API credentials, destinations, and update policy saved in the dashboard are written to `stateDir/web-settings.json` with mode 0600. Saving settings reloads the service and resumes pending tasks. Manage the admin password, bind address, allowed network ranges, and update signing public key in the main configuration file. To switch languages, open **Settings → Language**.
 
-To change the listen address, port, or password, edit `/opt/telegram-download-manager/config/config.json` and run `sudo systemctl restart telegram-download-manager`.
+To change the listen address, port, or password, edit `/opt/telegram-download-manager/config/config.json` and run `sudo systemctl restart tdm`.
 
 | Path | Purpose |
 |---|---|
@@ -117,7 +117,7 @@ To change the listen address, port, or password, edit `/opt/telegram-download-ma
 | `data/state/` | Database, Telegram session, and application updates |
 | `tmp/` | Local staging files for pending transfers |
 | `data/downloads/` | Default local download destination |
-| `/etc/systemd/system/telegram-download-manager.service` | System service and boot entry |
+| `/etc/systemd/system/tdm.service` | System service and boot entry |
 
 Under **Settings → Download destinations → Edit**, enable **Stage locally before saving** for individual local or SMB destinations. Mount the NFS share before adding it as a local destination in the dashboard. For file-based configuration, set `requireNetworkMount: true` to fail downloads when the network mount is unavailable. WebDAV always stages locally. In the config file, use `stageBeforeSaving: true` on a destination. Staging files go in `tmp/` beside `data/` and `config/`. The service removes them after all destinations are saved and numbers duplicate file names. If a destination write fails, retrying can reuse the complete staged file.
 
@@ -125,7 +125,7 @@ For existing installations, rerun the install command to create `tmp/` and grant
 
 When you add a local destination or change its path, the dashboard tests write access as the service account. If the test fails, it shows the reason and relevant permission commands or systemd settings.
 
-The service uses a dedicated system account. To write to another local destination, grant that account access and add the path to `ReadWritePaths` with `systemctl edit telegram-download-manager`.
+The service uses a dedicated system account. To write to another local destination, grant that account access and add the path to `ReadWritePaths` with `systemctl edit tdm`.
 
 ### Preview
 
@@ -145,7 +145,7 @@ Signed builds are available for Linux x86-64 and ARM64. The installer and web up
 }
 ```
 
-After adding the signing public key, run `sudo systemctl restart telegram-download-manager` to load it. Then select and save **Check and install daily** in the dashboard. You can also select **Check now** and install the version it finds. Installation verifies the signature, version, architecture, size, and hash before restarting the service. If the new version fails its startup checks, the service rolls back.
+After adding the signing public key, run `sudo systemctl restart tdm` to load it. Then select and save **Check and install daily** in the dashboard. You can also select **Check now** and install the version it finds. Installation verifies the signature, version, architecture, size, and hash before restarting the service. If the new version fails its startup checks, the service rolls back.
 
 ## Uninstall
 

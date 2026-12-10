@@ -66,7 +66,7 @@ func TestReadOnlyLocalDestinationSuggestsServiceOverride(t *testing.T) {
 		t.Fatal(result)
 	}
 	if runtime.GOOS == "linux" {
-		if len(result.Commands) != 3 || !strings.Contains(result.Commands[1], `ReadWritePaths="-/mnt/it's 50%%"`) {
+		if len(result.Commands) != 3 || result.Commands[0] != "sudo systemctl edit tdm" || !strings.Contains(result.Commands[1], `ReadWritePaths="-/mnt/it's 50%%"`) {
 			t.Fatalf("unexpected systemd configuration: %v", result.Commands)
 		}
 		fixture := os.Getenv("TDM_TEST_READONLY_DIR")
