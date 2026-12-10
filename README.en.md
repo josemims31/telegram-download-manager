@@ -32,7 +32,7 @@ Sign in with your own API ID and hash. The service uses Telegram's documented MT
 
 ```sh
 installer=$(mktemp)
-curl -fsSL https://raw.githubusercontent.com/josemims31/telegram-download-manager/main/install.sh -o "$installer" && sudo bash "$installer"
+curl -fsSL https://raw.githubusercontent.com/josemims31/telegram-download-manager/refs/heads/main/install.sh -o "$installer" && sudo bash "$installer"
 rm -f "$installer"
 ```
 
