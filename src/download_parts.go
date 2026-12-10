@@ -68,16 +68,8 @@ func isDownloadDisconnect(err error) bool {
 		errors.Is(err, net.ErrClosed) || errors.As(err, &networkError)
 }
 
-type downloadInterrupted struct {
-	offset int64
-	err    error
-}
-
-func (e *downloadInterrupted) Error() string { return e.err.Error() }
-func (e *downloadInterrupted) Unwrap() error { return e.err }
-
-func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLocationClass, size, offset int64, threads int, out io.Writer, now func() time.Time, slowAfter time.Duration) error {
-	if size <= offset {
+func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLocationClass, size int64, threads int, out io.Writer, now func() time.Time, slowAfter time.Duration) error {
+	if size <= 0 {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -111,7 +103,7 @@ func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLo
 	ramp := downloadRamp{threads: 1, limit: threads, started: now()}
 	check := time.NewTicker(min(slowAfter/4, 250*time.Millisecond))
 	defer check.Stop()
-	nextRequest, nextWrite := offset/downloadPartSize, offset/downloadPartSize
+	var nextRequest, nextWrite int64
 	var inFlight, samples int
 	var typical time.Duration
 	var lastRetry time.Time
@@ -206,14 +198,14 @@ func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLo
 						return result.err
 					}
 					if p.failures > maxDownloadPartRetries {
-						return &downloadInterrupted{offset: nextWrite * downloadPartSize, err: p.lastDisconnect}
+						return p.lastDisconnect
 					}
 					continue
 				}
 				p.failures++
 				p.lastDisconnect = result.err
 				if p.failures > maxDownloadPartRetries && p.cancel == nil && p.retry == nil {
-					return &downloadInterrupted{offset: nextWrite * downloadPartSize, err: result.err}
+					return result.err
 				}
 				ramp.disconnected()
 				retryAt := time.Now().Add(250 * time.Millisecond << min(p.failures-1, 5))

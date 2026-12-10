@@ -24,7 +24,6 @@ import (
 	"github.com/gotd/td/session"
 	gotd "github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
-	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/telegram/peers"
 	"github.com/gotd/td/telegram/query"
 	"github.com/gotd/td/tg"
@@ -254,6 +253,8 @@ type account struct {
 	// File limits and slots are populated while gate is held.
 	downloadLimits [2]int
 	downloadSlots  map[downloadClass]chan struct{}
+	// The registry belongs to the active client and is protected by mu.
+	ordinaryDownloads map[int]*ordinaryDownloadPool
 }
 
 type downloadClass struct {
@@ -372,6 +373,7 @@ func (a *account) run(ctx context.Context, cfg Config, s *privateSession) {
 		_ = client.Run(ctx, func(c context.Context) error {
 			a.mu.Lock()
 			a.client = client
+			a.ordinaryDownloads = make(map[int]*ordinaryDownloadPool)
 			a.mu.Unlock()
 			a.refreshAuth(c, client)
 			<-c.Done()
@@ -379,6 +381,7 @@ func (a *account) run(ctx context.Context, cfg Config, s *privateSession) {
 		})
 		a.mu.Lock()
 		a.client = nil
+		a.ordinaryDownloads = nil
 		a.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -853,82 +856,6 @@ func getAttachmentMessage(ctx context.Context, c *gotd.Client, owner int64, p Pe
 		}
 	}
 	return nil, errNoMedia
-}
-
-type downloadDCClient interface {
-	Config() tg.Config
-	DC(context.Context, int, int64) (gotd.CloseInvoker, error)
-	MediaOnly(context.Context, int, int64) (gotd.CloseInvoker, error)
-}
-
-const mediaDCConnectTimeout = 12 * time.Second
-
-func openDownloadDC(ctx context.Context, client downloadDCClient, dc int, threads int64, connectTimeout time.Duration) (gotd.CloseInvoker, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
-	}
-	for _, option := range client.Config().DCOptions {
-		if option.ID != dc || !option.MediaOnly || option.CDN {
-			continue
-		}
-		// A failed media connection can keep reconnecting during key exchange.
-		// Bound setup only. Once connected, a slow transfer can keep running.
-		connect, cancel := context.WithTimeout(ctx, connectTimeout)
-		conn, err := client.MediaOnly(connect, dc, threads)
-		timeout := errors.Is(connect.Err(), context.DeadlineExceeded)
-		cancel()
-		if err == nil {
-			return conn, true, nil
-		}
-		if isDownloadProtocolError(err) {
-			return nil, false, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
-		}
-		if !timeout && !isDownloadDisconnect(err) {
-			return nil, false, err
-		}
-		break
-	}
-	conn, err := client.DC(ctx, dc, threads)
-	return conn, false, err
-}
-
-func streamDownloadDC(ctx context.Context, client downloadDCClient, guard gotd.MiddlewareFunc, dc int, loc tg.InputFileLocationClass, size int64, w io.Writer) error {
-	threads := 1
-	if size > downloadPartSize {
-		threads = maxDownloadConnections
-	}
-	session, dedicated, err := openDownloadDC(ctx, client, dc, int64(threads), mediaDCConnectTimeout)
-	if err != nil {
-		return err
-	}
-	api := tg.NewClient(guard.Handle(session))
-	if size <= 0 {
-		defer session.Close()
-		_, err := downloader.NewDownloader().WithAllowCDN(false).Download(api, loc).Stream(ctx, w)
-		return err
-	}
-	err = streamDownloadParts(ctx, api, loc, size, 0, threads, w, time.Now, slowDownloadPartAfter)
-	_ = session.Close()
-
-	var interrupted *downloadInterrupted
-	if !dedicated || !errors.As(err, &interrupted) {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	// The dedicated connection exhausted its retries after reducing
-	// concurrency. Keep the written prefix and resume on the same DC.
-	session, err = client.DC(ctx, dc, 1)
-	if err != nil {
-		return err
-	}
-	defer session.Close()
-	api = tg.NewClient(guard.Handle(session))
-	return streamDownloadParts(ctx, api, loc, size, interrupted.offset, 1, w, time.Now, slowDownloadPartAfter)
 }
 
 func (a *account) media(ctx context.Context, owner int64, p Peer, id int) (Media, error) {
