@@ -133,9 +133,9 @@ const english = {
     '目录配置已改变，请重新添加任务': 'The destination settings changed. Add the task again.',
     '所选下载目录不存在': 'The selected destination does not exist.',
     '无法在本地保存目录写入': 'Cannot write to the local download directory.',
-    '这个目录对本软件是只读的': 'This directory is read-only for TDM.',
+    '{path}对本软件是只读的': '{path} is read-only for TDM.',
+    '{path}对本软件是只读的，请在ssh执行以下命令授权': '{path} is read-only for TDM. Run the following command over SSH to grant access.',
     '请确认磁盘或网络挂载可写。': 'Check that the disk or network mount is writable.',
-    '如果磁盘或网络挂载本身可写，请编辑 /etc/systemd/system/tdm.service.d/override.conf 文件\n在 [Service] 下添加下面的 ReadWritePaths 一行。文件不存在时，请创建目录和文件，并写入下面两行。保存后执行下方命令重启软件。': 'If the disk or network mount is writable, edit /etc/systemd/system/tdm.service.d/override.conf\nAdd the ReadWritePaths line below under [Service]. If the file is missing, create the directory and file and add both lines below. Save the file, then run the command below to restart TDM.',
     '下载服务没有该目录的写入或访问权限': 'The download service cannot access or write to this directory.',
     '请给下载服务账号授予该目录的读写和进入权限，父目录也需要允许该账号进入。': 'Grant the download service account read, write, and traversal access to this directory and traversal access to its parent directories.',
     '请在共享服务器上给下载服务的数字 UID 或映射账号授予读写权限。': 'On the file server, grant read and write permissions to the numeric UID or mapped account used by the download service.',
@@ -158,6 +158,8 @@ const english = {
 };
 
 const translatedMessages = [
+    [/^(?<path>[\s\S]+)对本软件是只读的，请在ssh执行以下命令授权$/, '{path}对本软件是只读的，请在ssh执行以下命令授权'],
+    [/^(?<path>[\s\S]+)对本软件是只读的$/, '{path}对本软件是只读的'],
     [/^GitHub 返回 HTTP (?<code>\d{3})$/, 'GitHub 返回 HTTP {code}'],
     [/^WebDAV (?<method>\S+) 返回 HTTP (?<code>\d{3})$/, 'WebDAV {method} 返回 HTTP {code}'],
     [/^Telegram 要求等待，(?<duration>.+) 后可重试$/, 'Telegram 要求等待，{duration} 后可重试'],

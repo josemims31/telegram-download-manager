@@ -103,14 +103,12 @@ func TestLocalStorageRootRejectsSymlinkComponents(t *testing.T) {
 
 func TestReadOnlyLocalDestinationSuggestsServiceOverride(t *testing.T) {
 	result := localWriteProblem("/mnt/it's 50%", false, syscall.EROFS)
-	if result.Error != "这个目录对本软件是只读的" {
-		t.Fatal(result)
-	}
+	wantError := "/mnt/it's 50%对本软件是只读的"
 	if runtime.GOOS == "linux" {
-		if !strings.Contains(result.Hint, "/etc/systemd/system/tdm.service.d/override.conf 文件\n在 [Service]") ||
-			len(result.Commands) != 2 ||
-			result.Commands[0] != "[Service]\n"+`ReadWritePaths="-/mnt/it's 50%%"` ||
-			result.Commands[1] != "sudo systemctl daemon-reload && sudo systemctl restart tdm" {
+		wantError += "，请在ssh执行以下命令授权"
+		if result.Hint != "" || len(result.Commands) != 1 ||
+			!strings.Contains(result.Commands[0], `echo '[Service]' && printf '%s\n' 'ReadWritePaths="-/mnt/it'"'"'s 50%%"'`) ||
+			!strings.HasSuffix(result.Commands[0], ">> /etc/systemd/system/tdm.service.d/override.conf && systemctl daemon-reload && systemctl restart tdm") {
 			t.Fatalf("unexpected systemd guidance: %+v", result)
 		}
 		fixture := os.Getenv("TDM_TEST_READONLY_DIR")
@@ -120,6 +118,9 @@ func TestReadOnlyLocalDestinationSuggestsServiceOverride(t *testing.T) {
 				t.Fatalf("read-only systemd path returned %v", err)
 			}
 		}
+	}
+	if result.Error != wantError || result.Path != "" {
+		t.Fatal(result)
 	}
 }
 

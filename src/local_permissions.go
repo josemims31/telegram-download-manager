@@ -14,7 +14,7 @@ var errNetworkMount = errors.New("网络保存目录未挂载")
 
 type directoryProblem struct {
 	Error    string   `json:"error"`
-	Path     string   `json:"path"`
+	Path     string   `json:"path,omitempty"`
 	Hint     string   `json:"hint,omitempty"`
 	Commands []string `json:"commands,omitempty"`
 	Detail   string   `json:"detail,omitempty"`
@@ -52,15 +52,17 @@ func localWriteProblem(path string, network bool, err error) directoryProblem {
 	canShowCommands := runtime.GOOS == "linux" && !strings.ContainsFunc(path, unicode.IsControl)
 	switch {
 	case errors.Is(err, syscall.EROFS):
-		result.Error = "这个目录对本软件是只读的"
+		result.Error = path + "对本软件是只读的"
+		result.Path = ""
 		result.Hint = "请确认磁盘或网络挂载可写。"
 		if canShowCommands {
-			result.Hint = "如果磁盘或网络挂载本身可写，请编辑 /etc/systemd/system/tdm.service.d/override.conf 文件\n在 [Service] 下添加下面的 ReadWritePaths 一行。文件不存在时，请创建目录和文件，并写入下面两行。保存后执行下方命令重启软件。"
-			unitPath := strconv.Quote("-" + strings.ReplaceAll(path, "%", "%%"))
-			result.Commands = []string{
-				"[Service]\nReadWritePaths=" + unitPath,
-				"sudo systemctl daemon-reload && sudo systemctl restart tdm",
-			}
+			const overrideDir = "/etc/systemd/system/tdm.service.d"
+			result.Error += "，请在ssh执行以下命令授权"
+			result.Hint = ""
+			setting := "ReadWritePaths=" + strconv.Quote("-"+strings.ReplaceAll(path, "%", "%%"))
+			result.Commands = []string{"mkdir -p " + overrideDir +
+				" && { echo && echo '[Service]' && printf '%s\\n' " + shellQuote(setting) +
+				"; } >> " + overrideDir + "/override.conf && systemctl daemon-reload && systemctl restart tdm"}
 		}
 	case errors.Is(err, os.ErrPermission):
 		result.Error = "下载服务没有该目录的写入或访问权限"
@@ -69,8 +71,7 @@ func localWriteProblem(path string, network bool, err error) directoryProblem {
 			result.Hint = "请在共享服务器上给下载服务的数字 UID 或映射账号授予读写权限。"
 			result.Detail = "UID " + strconv.Itoa(os.Geteuid())
 		} else if canShowCommands {
-			safePath := "'" + strings.ReplaceAll(path, "'", "'\"'\"'") + "'"
-			result.Commands = []string{"sudo setfacl -m u:" + strconv.Itoa(os.Geteuid()) + ":rwx -- " + safePath}
+			result.Commands = []string{"sudo setfacl -m u:" + strconv.Itoa(os.Geteuid()) + ":rwx -- " + shellQuote(path)}
 		}
 	default:
 		var pathError *os.PathError
@@ -80,4 +81,8 @@ func localWriteProblem(path string, network bool, err error) directoryProblem {
 		result.Detail = err.Error()
 	}
 	return result
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }

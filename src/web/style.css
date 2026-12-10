@@ -267,6 +267,7 @@ h2 {
 }
 .notice {
     padding: 9px 12px;
+    overflow-wrap: anywhere;
     background: #e1effa;
     border-radius: 6px;
     color: #16466a
@@ -275,7 +276,6 @@ h2 {
 .settings-save-bar { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 12px; max-width: 800px; }
 .settings-save-buttons { display: flex; gap: 8px; }
 #settings-notice { flex: 1 1 14rem; min-width: 0; }
-.notice .notice-path, .notice .notice-hint { overflow-wrap: anywhere; }
 .notice .notice-hint { white-space: pre-line; }
 .notice pre {
     white-space: pre-wrap;
