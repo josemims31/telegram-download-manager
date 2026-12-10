@@ -503,6 +503,7 @@ func TestDownloadRoutesSecurity(t *testing.T) {
 	d := newDashboard(cfg, w, false)
 	req := func(method, route, origin, token, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, route, strings.NewReader(body))
+		r.RemoteAddr = "192.168.56.20:1234"
 		r.Header.Set("Origin", origin)
 		r.Header.Set("X-CSRF-Token", token)
 		r.Header.Set("Content-Type", "application/json")

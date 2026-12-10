@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -24,7 +25,8 @@ type Config struct {
 	SecureCookies       bool
 	StateDir            string
 	Telegram            TelegramConfig
-	AllowedClients      []string
+	AllowedClients      []netip.Prefix
+	TrustedProxies      []netip.Prefix
 	Destinations        []Destination
 	DownloadThreads     int
 	ConcurrentDownloads int
@@ -169,13 +171,18 @@ func loadConfig(filename string, demo bool) (Config, error) {
 			}
 		}
 	}
+	if err := loadWebSettings(&cfg); err != nil {
+		return cfg, err
+	}
 	for _, network := range cfg.AllowedClients {
-		if _, _, err := net.ParseCIDR(network); err != nil {
+		if !network.IsValid() {
 			return cfg, errors.New("allowedClients 需要使用 CIDR 网段")
 		}
 	}
-	if err := loadWebSettings(&cfg); err != nil {
-		return cfg, err
+	for _, network := range cfg.TrustedProxies {
+		if !network.IsValid() || network.Bits() == 0 {
+			return cfg, errors.New("trustedProxies 需要使用反向代理的具体 CIDR 地址")
+		}
 	}
 	if cfg.DownloadThreads == 0 {
 		cfg.DownloadThreads = defaultDownloadThreads

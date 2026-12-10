@@ -10,8 +10,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"mime"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -33,6 +33,7 @@ type webSession struct {
 type sessionStore struct {
 	mu       sync.Mutex
 	sessions map[string]webSession
+	login    loginThrottle
 }
 
 type dashboard struct {
@@ -98,22 +99,6 @@ func (d *dashboard) routes() http.Handler {
 	protected("GET /manage/settings", d.getSettings)
 	protected("PUT /manage/settings", d.putSettings)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if len(d.cfg.AllowedClients) > 0 {
-			host, _, _ := net.SplitHostPort(r.RemoteAddr)
-			ip := net.ParseIP(host)
-			permitted := false
-			for _, addr := range d.cfg.AllowedClients {
-				_, network, err := net.ParseCIDR(addr)
-				if err == nil && network.Contains(ip) {
-					permitted = true
-					break
-				}
-			}
-			if !permitted {
-				http.Error(w, "Forbidden", http.StatusForbidden)
-				return
-			}
-		}
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
 		h.Set("X-Content-Type-Options", "nosniff")
@@ -122,17 +107,29 @@ func (d *dashboard) routes() http.Handler {
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		access, ok := requestAccess(r, d.cfg.TrustedProxies)
+		if !ok || len(d.cfg.AllowedClients) > 0 && !containsIP(d.cfg.AllowedClients, access.ip) {
+			problem(w, http.StatusForbidden, errors.New("客户端地址或代理配置不受信任"))
+			return
+		}
+		if !access.secure && (!access.private() || d.cfg.SecureCookies && r.URL.Path != "/health") {
+			problem(w, http.StatusForbidden, errors.New("请通过 HTTPS 访问管理后台"))
+			return
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			origin := r.Header.Get("Origin")
-			u, err := url.Parse(origin)
+			scheme := "http"
+			if access.secure {
+				scheme = "https"
+			}
+			u, err := url.Parse(r.Header.Get("Origin"))
 			if err != nil || u.User != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) ||
-				(u.Scheme != "http" && u.Scheme != "https") || r.Header.Get("Sec-Fetch-Site") == "cross-site" ||
-				(d.cfg.SecureCookies && u.Scheme != "https") {
+				u.Scheme != scheme || u.Path != "" || u.RawQuery != "" || u.Fragment != "" ||
+				r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 				problem(w, http.StatusForbidden, errors.New("拒绝跨站操作"))
 				return
 			}
 		}
-		mux.ServeHTTP(w, r)
+		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), clientAccessKey{}, access)))
 	})
 }
 
@@ -174,11 +171,18 @@ func (d *dashboard) session(r *http.Request) (string, webSession, bool) {
 	return c.Value, item, true
 }
 
-func (d *dashboard) cookie(w http.ResponseWriter, token string, seconds int) {
+func (d *dashboard) cookie(w http.ResponseWriter, r *http.Request, token string, seconds int) {
+	access := r.Context().Value(clientAccessKey{}).(clientAccess)
 	http.SetCookie(w, &http.Cookie{Name: "tdm_session", Value: token, Path: "/", MaxAge: seconds,
-		HttpOnly: true, Secure: d.cfg.SecureCookies, SameSite: http.SameSiteStrictMode})
+		HttpOnly: true, Secure: access.secure, SameSite: http.SameSiteStrictMode})
 }
 func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
+	source := r.Context().Value(clientAccessKey{}).(clientAccess).loginSource()
+	if wait := d.sessionStore.login.reserve(source, time.Now()); wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		problem(w, http.StatusTooManyRequests, errors.New("登录尝试过多，请稍后再试"))
+		return
+	}
 	var input struct{ Password string }
 	if !readJSON(w, r, &input) {
 		return
@@ -188,6 +192,7 @@ func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 		problem(w, 401, errors.New("管理密码不正确"))
 		return
 	}
+	d.sessionStore.login.reset(source)
 	old, _, _ := d.session(r)
 	token := newID() + newID()
 	d.mu.Lock()
@@ -199,7 +204,7 @@ func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 	}
 	d.sessions[token] = webSession{newID() + newID(), time.Now().Add(12 * time.Hour)}
 	d.mu.Unlock()
-	d.cookie(w, token, 43200)
+	d.cookie(w, r, token, 43200)
 	respond(w, 200, map[string]bool{"ok": true})
 }
 
@@ -208,7 +213,7 @@ func (d *dashboard) logout(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	delete(d.sessions, key)
 	d.mu.Unlock()
-	d.cookie(w, "", -1)
+	d.cookie(w, r, "", -1)
 	respond(w, 200, map[string]bool{"ok": true})
 }
 
