@@ -8,7 +8,7 @@ unit=/etc/systemd/system/$service
 service_user=telegram-download-manager
 receipt=$project/.installed
 repository=josemims31/telegram-download-manager
-version=v0.1.13
+version=v0.1.14
 public_key=dqBBeCTFk4hiH8kUYc/Bgfm609x0JGJmiils4NvmTpA=
 usage='Usage: sudo bash install.sh [install [--lan] | uninstall]'
 
@@ -31,6 +31,15 @@ case "${1:-install}" in
 esac
 enable_lan=${2:-}
 [[ $EUID -eq 0 ]] || fail 'Run this script with sudo or as root.'
+if [[ $action == install ]]; then
+    [[ $(uname -s) == Linux ]] || fail 'This release requires Linux.'
+    machine=$(uname -m)
+    case "$machine" in
+        x86_64|amd64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+        *) fail "Unsupported Linux architecture: $machine. Available: x86-64 and ARM64." ;;
+    esac
+fi
 for command in systemctl realpath findmnt flock; do
     command -v "$command" >/dev/null || fail "Required command: $command"
 done
@@ -77,7 +86,6 @@ if [[ $action == uninstall ]]; then
     exit 0
 fi
 
-[[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || fail 'This release requires Linux x86-64.'
 for command in curl openssl python3; do
     command -v "$command" >/dev/null || fail "Required command: $command"
 done
@@ -90,19 +98,20 @@ download() {
 }
 
 release="https://github.com/$repository/releases/download/$version"
-download "$release/tdm-linux-amd64.json" "$stage/manifest.json" 16384
-download "$release/tdm-linux-amd64.sig" "$stage/signature.base64" 200
+asset="tdm-linux-$arch"
+download "$release/$asset.json" "$stage/manifest.json" 16384
+download "$release/$asset.sig" "$stage/signature.base64" 200
 printf '%s' "MCowBQYDK2VwAyEA$public_key" | openssl base64 -d -A > "$stage/public.der"
 openssl base64 -d -A -in "$stage/signature.base64" -out "$stage/signature"
 openssl pkeyutl -verify -pubin -keyform DER -inkey "$stage/public.der" -rawin \
     -sigfile "$stage/signature" -in "$stage/manifest.json" >/dev/null
-download "$release/tdm-linux-amd64" "$stage/tdm" 134217728
+download "$release/$asset" "$stage/tdm" 134217728
 
 source="https://raw.githubusercontent.com/$repository/$version"
 download "$source/config/config.example.json" "$stage/config.example.json" 65536
 config_file=$project/config/config.json
 [[ ! -L $config_file ]] || fail 'The configuration file must not be a symbolic link.'
-python3 - "$stage" "$version" "$repository" "$public_key" "$config_file" "$enable_lan" <<'PY'
+python3 - "$stage" "$version" "$repository" "$public_key" "$config_file" "$enable_lan" "$arch" <<'PY'
 import hashlib
 import json
 import secrets
@@ -116,7 +125,7 @@ checksum = hashlib.sha256()
 with binary.open("rb") as stream:
     for block in iter(lambda: stream.read(1024 * 1024), b""):
         checksum.update(block)
-if (manifest.get("Version"), manifest.get("OS"), manifest.get("Arch")) != (sys.argv[2], "linux", "amd64"):
+if (manifest.get("Version"), manifest.get("OS"), manifest.get("Arch")) != (sys.argv[2], "linux", sys.argv[7]):
     sys.exit("Update manifest does not match the release or platform.")
 if manifest.get("Size") != binary.stat().st_size or manifest.get("SHA256") != checksum.hexdigest():
     sys.exit("The release binary did not pass its size and SHA-256 checks.")

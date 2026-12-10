@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/josemims31/telegram-download-manage
 rm -f "$installer"
 ```
 
-The installer requires Linux x86-64 with systemd, curl, OpenSSL 3, and Python 3. It verifies the signed release, installs it in `/opt/telegram-download-manager`, starts the service, and enables it at boot. The first installation prints the generated admin password. From a source checkout you can run `sudo bash install.sh`.
+The installer supports Linux x86-64 and ARM64 and requires systemd, curl, OpenSSL 3, and Python 3. It verifies the signed release, installs it in `/opt/telegram-download-manager`, starts the service, and enables it at boot. The first installation prints the generated admin password. From a source checkout you can run `sudo bash install.sh`.
 
 After installation, open `http://<server-ip>:10007/`.
 
@@ -135,7 +135,7 @@ Run `tdm serve --config preview.json --demo` with a separate configuration file 
 
 Open **Settings → Software updates** for manual checks, daily checks, or daily checks with automatic installation. Public GitHub releases and assets are readable anonymously, so leave `updates.githubToken` blank. For a private repository, set a token with read-only Contents permission on that repository.
 
-Signed builds are available for Linux x86-64. The installer and the configuration template set the repository and signing public key. See the `updates` block in the main configuration file.
+Signed builds are available for Linux x86-64 and ARM64. The installer and web updater select the build for the current machine. The installer and the configuration template set the repository and signing public key. See the `updates` block in the main configuration file.
 
 ```json
 "updates": {

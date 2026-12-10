@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/josemims31/telegram-download-manage
 rm -f "$installer"
 ```
 
-适用于 Linux x86-64，需要 systemd、curl、OpenSSL 3 和 Python 3。脚本验证签名安装包，将项目安装到 `/opt/telegram-download-manager`，然后启动服务并设置开机自启。首次安装会显示自动生成的后台密码。已下载源码时，可在项目根目录直接执行 `sudo bash install.sh`。
+适用于 Linux x86-64 和 ARM64，需要 systemd、curl、OpenSSL 3 和 Python 3。脚本验证签名安装包，将项目安装到 `/opt/telegram-download-manager`，然后启动服务并设置开机自启。首次安装会显示自动生成的后台密码。已下载源码时，可在项目根目录直接执行 `sudo bash install.sh`。
 
 安装后打开 `http://<服务器IP>:10007/`。
 
@@ -135,7 +135,7 @@ SMB 使用原生签名连接，目标共享及子目录应已存在。WebDAV 需
 
 在「设置 → 软件更新」可以选择手动检查、每日自动检查或每日自动检查并安装。公开仓库的 Release 和附件可匿名读取，`updates.githubToken` 留空即可。使用私有仓库时，请在主配置文件中填写该仓库的只读 Contents 令牌。
 
-本项目提供 Linux x86-64 签名安装包。安装脚本和配置模板已经设置仓库与签名公钥，可在主配置文件的 `updates` 中查看。
+本项目提供 Linux x86-64 和 ARM64 签名安装包。安装脚本和网页更新会选择与当前机器匹配的架构。安装脚本和配置模板已经设置仓库与签名公钥，可在主配置文件的 `updates` 中查看。
 
 ```json
 "updates": {
