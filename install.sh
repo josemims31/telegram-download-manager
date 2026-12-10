@@ -8,7 +8,7 @@ unit=/etc/systemd/system/$service
 service_user=telegram-download-manager
 receipt=$project/.installed
 repository=josemims31/telegram-download-manager
-version=v0.1.28
+version=v0.1.29
 public_key=dqBBeCTFk4hiH8kUYc/Bgfm609x0JGJmiils4NvmTpA=
 usage='Usage: sudo bash install.sh [install [--lan] | uninstall]'
 

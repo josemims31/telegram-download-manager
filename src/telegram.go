@@ -847,6 +847,21 @@ func getAttachmentMessage(ctx context.Context, c *gotd.Client, owner int64, p Pe
 	return nil, errNoMedia
 }
 
+type downloadDCClient interface {
+	Config() tg.Config
+	DC(context.Context, int, int64) (gotd.CloseInvoker, error)
+	MediaOnly(context.Context, int, int64) (gotd.CloseInvoker, error)
+}
+
+func openDownloadDC(ctx context.Context, client downloadDCClient, dc int, threads int64) (gotd.CloseInvoker, error) {
+	for _, option := range client.Config().DCOptions {
+		if option.ID == dc && option.MediaOnly && !option.CDN {
+			return client.MediaOnly(ctx, dc, threads)
+		}
+	}
+	return client.DC(ctx, dc, threads)
+}
+
 func (a *account) media(ctx context.Context, owner int64, p Peer, id int) (Media, error) {
 	c, done, err := a.acquire(ctx)
 	if err != nil {
@@ -890,7 +905,7 @@ func (a *account) media(ctx context.Context, owner int64, p Peer, id int) (Media
 		if a.downloadThreads > 1 && data.Size > downloadPartSize {
 			threads = min(a.downloadThreads, int((data.Size-1)/downloadPartSize+1))
 		}
-		session, err := c.DC(ctx, dc, int64(threads))
+		session, err := openDownloadDC(ctx, c, dc, int64(threads))
 		if err != nil {
 			return err
 		}

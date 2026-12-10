@@ -231,3 +231,60 @@ func TestDownloadLimitsUseTelegramConfigUpToLocalMaximum(t *testing.T) {
 		t.Fatalf("unexpected fallback: %v", fallback)
 	}
 }
+
+type recordedDownloadDC struct {
+	options []tg.DCOption
+	method  string
+	dc      int
+	threads int64
+	calls   int
+	err     error
+}
+
+func (d *recordedDownloadDC) Config() tg.Config {
+	return tg.Config{ThisDC: 1, DCOptions: d.options}
+}
+
+func (d *recordedDownloadDC) DC(_ context.Context, dc int, threads int64) (gotd.CloseInvoker, error) {
+	d.method, d.dc, d.threads = "regular", dc, threads
+	d.calls++
+	return nil, d.err
+}
+
+func (d *recordedDownloadDC) MediaOnly(_ context.Context, dc int, threads int64) (gotd.CloseInvoker, error) {
+	d.method, d.dc, d.threads = "media", dc, threads
+	d.calls++
+	return nil, d.err
+}
+
+func TestOpenDownloadDCChoosesEndpointForFileDC(t *testing.T) {
+	options := []tg.DCOption{
+		{ID: 1, MediaOnly: true},
+		{ID: 3},
+		{ID: 5},
+		{ID: 5, MediaOnly: true},
+		{ID: 6, MediaOnly: true, CDN: true},
+	}
+	for _, tc := range []struct {
+		name string
+		dc   int
+		want string
+		err  error
+	}{
+		{name: "uses media for the file DC", dc: 5, want: "media"},
+		{name: "uses regular for the same DC without media", dc: 3, want: "regular"},
+		{name: "CDN is not a media endpoint", dc: 6, want: "regular"},
+		{name: "does not fall back during a rate limit", dc: 5, want: "media", err: floodError{Until: 123456}},
+		{name: "reports failure on a listed media endpoint", dc: 5, want: "media", err: io.ErrUnexpectedEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &recordedDownloadDC{options: options, err: tc.err}
+			_, err := openDownloadDC(context.Background(), client, tc.dc, defaultDownloadThreads)
+			if !errors.Is(err, tc.err) || client.calls != 1 || client.method != tc.want ||
+				client.dc != tc.dc || client.threads != 4 {
+				t.Fatalf("unexpected dial result: method %s, DC %d, threads %d, calls %d, error %v",
+					client.method, client.dc, client.threads, client.calls, err)
+			}
+		})
+	}
+}
