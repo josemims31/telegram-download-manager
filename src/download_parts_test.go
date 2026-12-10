@@ -61,6 +61,43 @@ func TestParallelDownloadRejectsShortChunkBeforeWritingBatch(t *testing.T) {
 	}
 }
 
+func TestParallelDownloadReusesSlotsWhileWaitingForEarlierPart(t *testing.T) {
+	const slowPart = 1
+	const releasesSlowPart = 3
+	const lastPart = 5
+	released := make(chan struct{})
+	api := tg.NewClient(gotd.InvokeFunc(func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+		part := int(input.(*tg.UploadGetFileRequest).Offset / downloadPartSize)
+		switch part {
+		case slowPart:
+			select {
+			case <-released:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		case releasesSlowPart:
+			close(released)
+		}
+		output.(*tg.UploadFileBox).File = &tg.UploadFile{Bytes: bytes.Repeat([]byte{byte(part)}, downloadPartSize)}
+		return nil
+	}))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	now := time.Time{}
+	clock := func() time.Time { now = now.Add(time.Second); return now }
+	if err := streamDownloadParts(ctx, api, &tg.InputDocumentFileLocation{ID: 1}, (lastPart+1)*downloadPartSize, 2, &out, clock); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i <= lastPart; i++ {
+		part := out.Bytes()[i*downloadPartSize : (i+1)*downloadPartSize]
+		if !bytes.Equal(part, bytes.Repeat([]byte{byte(i)}, downloadPartSize)) {
+			t.Fatalf("part %d landed out of order", i)
+		}
+	}
+}
+
 func TestDownloadRampStartsAtOneAndSlowsOnThroughputDrop(t *testing.T) {
 	start := time.Now()
 	ramp := downloadRamp{threads: 1, limit: 8, started: start}

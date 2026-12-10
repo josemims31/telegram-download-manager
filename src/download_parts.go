@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"time"
 
-	"github.com/gotd/td/tdsync"
 	"github.com/gotd/td/tg"
 )
 
@@ -36,35 +36,59 @@ func (r *downloadRamp) observe(now time.Time, n int64) {
 }
 
 func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLocationClass, size int64, threads int, out io.Writer, now func() time.Time) error {
+	if size <= 0 {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var requests sync.WaitGroup
+	defer func() {
+		cancel()
+		requests.Wait()
+	}()
+
+	type result struct {
+		index int64
+		data  []byte
+		err   error
+	}
+	results := make(chan result, threads)
+	// Keep a second set of parts in reserve so a slow response does not idle
+	// the other connections. The window still bounds memory and read-ahead.
+	window := int64(2 * threads)
+	parts := make([][]byte, window)
+	total := (size-1)/downloadPartSize + 1
 	ramp := downloadRamp{threads: 1, limit: threads, started: now()}
-	for offset := int64(0); offset < size; {
-		startOffset := offset
-		batch := min(ramp.threads, int((size-offset-1)/downloadPartSize+1))
-		parts := make([][]byte, batch)
-		requests := tdsync.NewCancellableGroup(ctx)
-		for i := range parts {
-			start := offset + int64(i)*downloadPartSize
-			requests.Go(func(ctx context.Context) error {
-				response, err := api.UploadGetFile(ctx, &tg.UploadGetFileRequest{
-					Location: loc, Offset: start, Limit: downloadPartSize,
-				})
-				if err != nil {
-					return err
-				}
-				part, ok := response.(*tg.UploadFile)
-				if !ok || int64(len(part.Bytes)) != min(int64(downloadPartSize), size-start) {
-					return errors.New("Telegram 返回的文件长度与附件信息不匹配")
-				}
-				parts[i] = part.Bytes
-				return nil
-			})
-		}
-		err := requests.Wait()
-		requests.Cancel()
-		if err != nil {
+	var nextRequest, nextWrite int64
+	var inFlight int
+	for nextWrite < total {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		for _, part := range parts {
+		for inFlight < ramp.threads && nextRequest < total && nextRequest-nextWrite < window {
+			index := nextRequest
+			nextRequest++
+			inFlight++
+			requests.Go(func() {
+				data, err := fetchDownloadPart(ctx, api, loc, size, index*downloadPartSize)
+				select {
+				case results <- result{index: index, data: data, err: err}:
+				case <-ctx.Done():
+				}
+			})
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case result := <-results:
+			inFlight--
+			if result.err != nil {
+				return result.err
+			}
+			parts[result.index%window] = result.data
+			ramp.observe(now(), int64(len(result.data)))
+		}
+		for part := parts[nextWrite%window]; part != nil; part = parts[nextWrite%window] {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -75,9 +99,23 @@ func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLo
 			if n != len(part) {
 				return io.ErrShortWrite
 			}
-			offset += int64(n)
+			parts[nextWrite%window] = nil
+			nextWrite++
 		}
-		ramp.observe(now(), offset-startOffset)
 	}
 	return nil
+}
+
+func fetchDownloadPart(ctx context.Context, api *tg.Client, loc tg.InputFileLocationClass, size, offset int64) ([]byte, error) {
+	response, err := api.UploadGetFile(ctx, &tg.UploadGetFileRequest{
+		Location: loc, Offset: offset, Limit: downloadPartSize,
+	})
+	if err != nil {
+		return nil, err
+	}
+	part, ok := response.(*tg.UploadFile)
+	if !ok || int64(len(part.Bytes)) != min(int64(downloadPartSize), size-offset) {
+		return nil, errors.New("Telegram 返回的文件长度与附件信息不匹配")
+	}
+	return part.Bytes, nil
 }
