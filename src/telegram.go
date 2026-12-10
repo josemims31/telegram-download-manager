@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -853,11 +854,37 @@ type downloadDCClient interface {
 	MediaOnly(context.Context, int, int64) (gotd.CloseInvoker, error)
 }
 
-func openDownloadDC(ctx context.Context, client downloadDCClient, dc int, threads int64) (gotd.CloseInvoker, error) {
+const mediaDCConnectTimeout = 12 * time.Second
+
+func openDownloadDC(ctx context.Context, client downloadDCClient, dc int, threads int64, connectTimeout time.Duration) (gotd.CloseInvoker, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	for _, option := range client.Config().DCOptions {
-		if option.ID == dc && option.MediaOnly && !option.CDN {
-			return client.MediaOnly(ctx, dc, threads)
+		if option.ID != dc || !option.MediaOnly || option.CDN {
+			continue
 		}
+		// A failed media connection can keep reconnecting during key exchange.
+		// Bound setup only. Once connected, a slow transfer can keep running.
+		connect, cancel := context.WithTimeout(ctx, connectTimeout)
+		conn, err := client.MediaOnly(connect, dc, threads)
+		timeout := errors.Is(connect.Err(), context.DeadlineExceeded)
+		cancel()
+		if err == nil {
+			return conn, nil
+		}
+		var flood floodError
+		if _, rpc := tgerr.As(err); rpc || errors.As(err, &flood) {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var networkError net.Error
+		if !timeout && !errors.As(err, &networkError) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, err
+		}
+		break
 	}
 	return client.DC(ctx, dc, threads)
 }
@@ -905,7 +932,7 @@ func (a *account) media(ctx context.Context, owner int64, p Peer, id int) (Media
 		if a.downloadThreads > 1 && data.Size > downloadPartSize {
 			threads = min(a.downloadThreads, int((data.Size-1)/downloadPartSize+1))
 		}
-		session, err := openDownloadDC(ctx, c, dc, int64(threads))
+		session, err := openDownloadDC(ctx, c, dc, int64(threads), mediaDCConnectTimeout)
 		if err != nil {
 			return err
 		}
