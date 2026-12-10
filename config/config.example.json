@@ -6,7 +6,7 @@
   "downloadThreads": 8,
   "concurrentDownloads": 5,
   "telegram": {
-    "apiID": 0,
+    "apiID": "0",
     "apiHash": ""
   },
   "destinations": [

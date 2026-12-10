@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -35,8 +36,26 @@ type Config struct {
 }
 
 type TelegramConfig struct {
-	APIID   int
+	APIID   telegramAPIID
 	APIHash string
+}
+
+type telegramAPIID int
+
+func (id *telegramAPIID) UnmarshalJSON(data []byte) error {
+	if len(data) == 0 || data[0] != '"' {
+		return json.Unmarshal(data, (*int)(id))
+	}
+	var quoted string
+	if err := json.Unmarshal(data, &quoted); err != nil {
+		return err
+	}
+	value, err := strconv.Atoi(quoted)
+	if err != nil {
+		return errors.New("telegram.apiID 必须是整数或表示整数的字符串")
+	}
+	*id = telegramAPIID(value)
+	return nil
 }
 
 type Destination struct {

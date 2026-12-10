@@ -95,6 +95,50 @@ func TestConfigListenAddress(t *testing.T) {
 	}
 }
 
+func TestConfigTelegramAPIID(t *testing.T) {
+	for _, test := range []struct {
+		name, telegram string
+		want           int
+		invalid        bool
+	}{
+		{name: "number", telegram: `{"apiID":12345678,"apiHash":"fixture"}`, want: 12345678},
+		{name: "quoted number", telegram: `{"apiID":"12345678","apiHash":"fixture"}`, want: 12345678},
+		{name: "legacy zero", telegram: `{"apiID":0,"apiHash":""}`},
+		{name: "quoted zero", telegram: `{"apiID":"0","apiHash":""}`},
+		{name: "invalid text", telegram: `{"apiID":"abc","apiHash":"fixture"}`, invalid: true},
+		{name: "overflow", telegram: `{"apiID":"999999999999999999999","apiHash":"fixture"}`, invalid: true},
+		{name: "fraction", telegram: `{"apiID":"1.5","apiHash":"fixture"}`, invalid: true},
+		{name: "boolean", telegram: `{"apiID":true,"apiHash":"fixture"}`, invalid: true},
+		{name: "missing hash", telegram: `{"apiID":"12345678"}`, invalid: true},
+		{name: "unknown field", telegram: `{"apiID":"12345678","apiHash":"fixture","unexpected":true}`, invalid: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			filename := filepath.Join(t.TempDir(), "config.json")
+			config := fmt.Sprintf(`{"webPassword":"long-fixture-password","telegram":%s,"destinations":[{"id":"local","name":"Downloads","type":"local","path":"./downloads"}]}`, test.telegram)
+			if err := os.WriteFile(filename, []byte(config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := loadConfig(filename, false)
+			if test.invalid {
+				if err == nil {
+					t.Fatal("expected configuration error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := int(cfg.Telegram.APIID); got != test.want {
+				t.Fatalf("apiID = %d, want %d", got, test.want)
+			}
+			encoded, err := json.Marshal(cfg.Telegram.APIID)
+			if err != nil || string(encoded) != fmt.Sprint(test.want) {
+				t.Fatalf("expected numeric API ID in JSON, got %s (%v)", encoded, err)
+			}
+		})
+	}
+}
+
 func TestTelegramPasswordHint(t *testing.T) {
 	for _, test := range []struct {
 		name, hint string

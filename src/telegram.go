@@ -358,7 +358,7 @@ func (a *account) guard(next tg.Invoker) gotd.InvokeFunc {
 }
 func (a *account) run(ctx context.Context, cfg Config, s *privateSession) {
 	for ctx.Err() == nil {
-		client := gotd.NewClient(cfg.Telegram.APIID, cfg.Telegram.APIHash, gotd.Options{
+		client := gotd.NewClient(int(cfg.Telegram.APIID), cfg.Telegram.APIHash, gotd.Options{
 			SessionStorage: s, NoUpdates: true, Middlewares: []gotd.Middleware{gotd.MiddlewareFunc(a.guard)},
 		})
 		_ = client.Run(ctx, func(c context.Context) error {
