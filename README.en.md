@@ -88,7 +88,6 @@ The installer creates `config/config.json` from the [configuration template](con
 | `listen` | Defaults to `0.0.0.0:10007`. You can change the address and port. Behind an HTTPS reverse proxy, you can use `127.0.0.1:10007`, set `secureCookies: true`, and forward the original Host header. |
 | `telegram` | Use `"12345678"` or `12345678` for `apiID` and a string for `apiHash`. You can also enter both under **Settings → Telegram API**, then sign in under **Telegram account**. |
 | `destinations` | Set initial destinations here or manage them under **Settings → Download destinations**. Keep destination IDs and paths stable after adding tasks to the queue. |
-| `downloadThreads` | Max download connections per file. Supports 1, 2, 4, or 8 and defaults to 4 when unset. Also available under **Settings → Download**. |
 | `concurrentDownloads` | Max files downloaded simultaneously, from 1 to 5. Defaults to 5. Also available under **Settings → Download**. |
 | `allowedClients` | Optional list of CIDR ranges allowed to access the dashboard. |
 

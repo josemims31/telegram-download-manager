@@ -249,7 +249,6 @@ type account struct {
 	gate            chan struct{}
 	flood           atomic.Int64
 	floodPath       string
-	downloadThreads int
 	apiID           int
 	sessionStore    *privateSession
 	// File limits and slots are populated while gate is held.
@@ -323,7 +322,7 @@ func (a *account) transferSlots(ctx context.Context, c *gotd.Client, dc int, siz
 
 func newAccount(ctx context.Context, cfg Config) (*account, error) {
 	a := &account{known: map[string]Peer{}, gate: make(chan struct{}, 1), floodPath: filepath.Join(cfg.StateDir, "telegram.wait"),
-		downloadThreads: cfg.DownloadThreads, apiID: int(cfg.Telegram.APIID)}
+		apiID: int(cfg.Telegram.APIID)}
 	if cfg.Telegram.APIID == 0 {
 		a.profile.Step = "config"
 		return a, nil
@@ -348,18 +347,23 @@ func (a *account) guard(next tg.Invoker) gotd.InvokeFunc {
 		}
 		err := next.Invoke(ctx, input, output)
 		if delay, ok := tgerr.AsFloodWait(err); ok {
-			t := time.Now().Add(delay + time.Second).Unix()
-			for last := a.flood.Load(); t > last; last = a.flood.Load() {
-				if a.flood.CompareAndSwap(last, t) {
-					_ = atomicFile(a.floodPath, []byte(strconv.FormatInt(t, 10)), 0600)
-					break
-				}
-			}
-			return floodError{a.flood.Load()}
+			return a.rememberFlood(delay + time.Second)
 		}
 		return err
 	}
 }
+
+func (a *account) rememberFlood(delay time.Duration) floodError {
+	until := time.Now().Add(delay).Unix()
+	for last := a.flood.Load(); until > last; last = a.flood.Load() {
+		if a.flood.CompareAndSwap(last, until) {
+			_ = atomicFile(a.floodPath, []byte(strconv.FormatInt(until, 10)), 0600)
+			break
+		}
+	}
+	return floodError{a.flood.Load()}
+}
+
 func (a *account) run(ctx context.Context, cfg Config, s *privateSession) {
 	for ctx.Err() == nil {
 		client := gotd.NewClient(int(cfg.Telegram.APIID), cfg.Telegram.APIHash, gotd.Options{
@@ -876,8 +880,7 @@ func openDownloadDC(ctx context.Context, client downloadDCClient, dc int, thread
 		if err == nil {
 			return conn, nil
 		}
-		var flood floodError
-		if _, rpc := tgerr.As(err); rpc || errors.As(err, &flood) {
+		if isDownloadProtocolError(err) {
 			return nil, err
 		}
 		if err := ctx.Err(); err != nil {
@@ -932,8 +935,8 @@ func (a *account) media(ctx context.Context, owner int64, p Peer, id int) (Media
 			return err
 		}
 		threads := 1
-		if a.downloadThreads > 1 && data.Size > downloadPartSize {
-			threads = min(a.downloadThreads, int((data.Size-1)/downloadPartSize+1))
+		if data.Size > downloadPartSize {
+			threads = min(maxDownloadConnections, int((data.Size-1)/downloadPartSize+1))
 		}
 		client := mediaDownloadClient{Client: c, account: a, lifetime: ctx, config: c.Config()}
 		session, err := openDownloadDC(ctx, client, dc, int64(threads), mediaDCConnectTimeout)
@@ -942,7 +945,7 @@ func (a *account) media(ctx context.Context, owner int64, p Peer, id int) (Media
 		}
 		defer session.Close()
 		api := tg.NewClient(gotd.MiddlewareFunc(a.guard).Handle(session))
-		if threads > 1 {
+		if data.Size > 0 {
 			return streamDownloadParts(ctx, api, loc, data.Size, threads, w, time.Now, slowDownloadPartAfter)
 		}
 		_, err = c.Downloader().WithAllowCDN(false).Download(api, loc).Stream(ctx, w)

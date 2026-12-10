@@ -4,18 +4,25 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"sync"
 	"time"
 
+	"github.com/gotd/td/pool"
+	"github.com/gotd/td/proto/codec"
+	"github.com/gotd/td/rpc"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 )
 
 const downloadPartSize = 512 * 1024
+const maxDownloadConnections = 4
 const slowDownloadPartAfter = 3 * time.Second
+const maxDownloadPartRetries = 7
 
 type downloadRamp struct {
 	threads, limit int
+	disconnects    int
 	started        time.Time
 	bytes          int64
 	rate           float64
@@ -35,6 +42,30 @@ func (r *downloadRamp) observe(now time.Time, n int64) {
 		r.threads = min(r.limit, r.threads*2)
 	}
 	r.bytes, r.rate, r.started = 0, rate, now
+}
+
+func (r *downloadRamp) disconnected() {
+	r.disconnects++
+	if r.disconnects == 2 && r.limit > 1 {
+		r.limit = (r.limit + 1) / 2
+		r.threads = min(r.threads, r.limit)
+		r.disconnects = 0
+	}
+}
+
+func isDownloadProtocolError(err error) bool {
+	var flood floodError
+	var transportError *codec.ProtocolErr
+	_, rpcError := tgerr.As(err)
+	return rpcError || errors.As(err, &flood) || errors.As(err, &transportError)
+}
+
+func isDownloadDisconnect(err error) bool {
+	var networkError net.Error
+	return errors.Is(err, context.Canceled) || errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrClosedPipe) ||
+		errors.Is(err, rpc.ErrEngineClosed) || errors.Is(err, pool.ErrConnDead) ||
+		errors.Is(err, net.ErrClosed) || errors.As(err, &networkError)
 }
 
 func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLocationClass, size int64, threads int, out io.Writer, now func() time.Time, slowAfter time.Duration) error {
@@ -59,6 +90,8 @@ func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLo
 		data          []byte
 		started       time.Time
 		cancel, retry context.CancelFunc
+		failures      int
+		hedged        bool
 	}
 	results := make(chan result, threads)
 	// Keep a second set of parts in reserve so a slow response does not idle
@@ -73,6 +106,7 @@ func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLo
 	var inFlight, samples int
 	var typical time.Duration
 	var lastRetry time.Time
+	var reconnectAfter time.Time
 	var retryInFlight bool
 
 	start := func(index int64, retry bool) {
@@ -81,9 +115,10 @@ func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLo
 		began := time.Now()
 		if retry {
 			p.retry = stop
+			p.hedged = true
 			retryInFlight, lastRetry = true, began
 		} else {
-			p.cancel, p.started = stop, began
+			p.cancel, p.started, p.hedged = stop, began, false
 		}
 		inFlight++
 		requests.Go(func() {
@@ -100,20 +135,31 @@ func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLo
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		for inFlight < ramp.threads && nextRequest < total && nextRequest-nextWrite < window {
-			start(nextRequest, false)
-			nextRequest++
+		if !time.Now().Before(reconnectAfter) {
+			// Prefer missing parts over new reads. The pool can reuse a
+			// surviving connection, and the write cursor stays on the gap.
+			for index := nextWrite; index < nextRequest && inFlight < ramp.threads; index++ {
+				p := &parts[index%window]
+				if p.data == nil && p.cancel == nil && p.retry == nil {
+					start(index, false)
+				}
+			}
+			for inFlight < ramp.threads && nextRequest < total && nextRequest-nextWrite < window {
+				start(nextRequest, false)
+				nextRequest++
+			}
 		}
 
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-check.C:
-			if nextWrite == total || inFlight >= ramp.threads || retryInFlight || samples < 2 || len(results) != 0 {
+			if nextWrite == total || inFlight >= ramp.threads || retryInFlight || samples < 2 ||
+				len(results) != 0 || time.Now().Before(reconnectAfter) {
 				continue
 			}
 			head := &parts[nextWrite%window]
-			if head.retry == nil && time.Since(head.started) >= max(slowAfter, 3*typical) &&
+			if head.cancel != nil && !head.hedged && time.Since(head.started) >= max(slowAfter, 3*typical) &&
 				time.Since(lastRetry) >= slowAfter {
 				// The first request is still using its connection. The pool
 				// takes a different connection for this request within the cap.
@@ -125,25 +171,49 @@ func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLo
 			if result.retry {
 				retryInFlight = false
 			}
-			p := &parts[result.index%window]
-			redundant := result.index < nextWrite || p.data != nil
-			if result.err != nil {
-				// RPC errors, including account-wide rate limits, still stop
-				// the download even if they came from the redundant request.
-				var flood floodError
-				_, rpcError := tgerr.As(result.err)
-				if (result.retry || redundant) && !rpcError && !errors.As(result.err, &flood) {
-					continue
-				}
+			// An explicit Telegram error still applies if a redundant
+			// request returned it after another connection won the race.
+			if result.err != nil && isDownloadProtocolError(result.err) {
 				return result.err
 			}
-			if redundant {
+			if result.index < nextWrite {
+				continue
+			}
+			p := &parts[result.index%window]
+			if result.retry {
+				p.retry = nil
+			} else {
+				p.cancel = nil
+			}
+			if p.data != nil {
+				continue
+			}
+			if result.err != nil {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if !isDownloadDisconnect(result.err) {
+					if !result.retry || p.failures > maxDownloadPartRetries {
+						return result.err
+					}
+					continue
+				}
+				p.failures++
+				if p.failures > maxDownloadPartRetries && p.cancel == nil && p.retry == nil {
+					return result.err
+				}
+				ramp.disconnected()
+				retryAt := time.Now().Add(250 * time.Millisecond << min(p.failures-1, 5))
+				if retryAt.After(reconnectAfter) {
+					reconnectAfter = retryAt
+				}
 				continue
 			}
 			p.data = result.data
-			if result.retry {
+			if p.cancel != nil {
 				p.cancel()
-			} else if p.retry != nil {
+			}
+			if p.retry != nil {
 				p.retry()
 			}
 			if len(result.data) == downloadPartSize {

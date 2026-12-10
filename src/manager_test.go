@@ -27,7 +27,7 @@ func fixture(t *testing.T, extras ...Destination) (Config, *queue) {
 	t.Helper()
 	root := t.TempDir()
 	cfg := Config{Listen: "127.0.0.1:10007", WebPassword: "long-fixture-password", StateDir: filepath.Join(root, "state"),
-		DownloadThreads: defaultDownloadThreads, ConcurrentDownloads: maxConcurrentDownloads}
+		ConcurrentDownloads: maxConcurrentDownloads}
 	cfg.Destinations = append([]Destination{{ID: "local", Name: "本地目录", Type: "local", Path: filepath.Join(root, "downloads")}}, extras...)
 	if err := prepareStorage(cfg); err != nil {
 		t.Fatal(err)
@@ -141,7 +141,7 @@ func TestConfigKeepsSettingsFromBeforeWebUpdaterRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	filename := filepath.Join(root, "config.json")
-	config := `{"webPassword":"long-fixture-password","updates":{"mode":"install","repository":"fixture/project"},"localRoots":["./downloads"],` +
+	config := `{"webPassword":"long-fixture-password","updates":{"mode":"install","repository":"fixture/project"},"localRoots":["./downloads"],"downloadThreads":8,` +
 		`"destinations":[{"id":"local","name":"Downloads","type":"local","path":"./downloads"}]}`
 	if err := os.WriteFile(filename, []byte(config), 0600); err != nil {
 		t.Fatal(err)
@@ -163,7 +163,7 @@ func TestConfigKeepsSettingsFromBeforeWebUpdaterRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.Telegram.APIID != 34709830 || cfg.Telegram.APIHash != "fixture" || len(cfg.Destinations) != 1 ||
-		cfg.Destinations[0].ID != "saved" || cfg.DownloadThreads != 4 || cfg.ConcurrentDownloads != 2 {
+		cfg.Destinations[0].ID != "saved" || cfg.ConcurrentDownloads != 2 {
 		t.Fatal("existing Telegram, destination, or download settings were lost")
 	}
 }

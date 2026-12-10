@@ -116,7 +116,6 @@
         return {
             Telegram: { APIID: Number(data.get('api-id')), APIHash: data.get('api-hash') || '' },
             Destinations: destinationRows().map(readDestination),
-            DownloadThreads: Number(data.get('threads')),
             ConcurrentDownloads: Number(data.get('files')),
         };
     }
@@ -131,7 +130,6 @@
         for (const field of $('settings-telegram').querySelectorAll('input')) field.disabled = saved.demo;
         $('destination-settings-list').replaceChildren();
         for (const item of saved.destinations) addRow(item);
-        $('download-threads').value = saved.downloadThreads || 4;
         $('concurrent-downloads').value = saved.concurrentDownloads || 5;
         baseline = readSettings();
         if (first) {
@@ -174,7 +172,6 @@
                     const saved = current.destinations[i];
                     return saved.ID !== row.ID || !!saved.StageBeforeSaving !== row.StageBeforeSaving;
                 })) continue;
-                if (params.DownloadThreads && current.downloadThreads !== params.DownloadThreads) continue;
                 if (params.ConcurrentDownloads && current.concurrentDownloads !== params.ConcurrentDownloads) continue;
                 if (!await start()) continue;
                 renderSettings(current);

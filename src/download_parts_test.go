@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gotd/td/bin"
+	"github.com/gotd/td/proto/codec"
 	gotd "github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
@@ -220,6 +222,63 @@ func TestDownloadRampStartsAtOneAndSlowsOnThroughputDrop(t *testing.T) {
 	}
 }
 
+func TestDownloadRampLowersCeilingAfterRepeatedDisconnects(t *testing.T) {
+	start := time.Now()
+	ramp := downloadRamp{threads: 4, limit: maxDownloadConnections, started: start}
+	for i, want := range []int{4, 2, 2, 1, 1} {
+		ramp.disconnected()
+		ramp.observe(start.Add(time.Duration(i+1)*time.Second), int64((i+1)*downloadPartSize))
+		if ramp.threads != want || ramp.limit != want {
+			t.Fatalf("after disconnect %d: got %d/%d, want %d", i+1, ramp.threads, ramp.limit, want)
+		}
+	}
+}
+
+func TestDownloadResumesAtMissingPartAfterConnectionCloses(t *testing.T) {
+	const missing = int64(2 * downloadPartSize)
+	const size = 6*downloadPartSize + 17
+	var calls [7]atomic.Int32
+	var failure atomic.Bool
+	api := tg.NewClient(gotd.InvokeFunc(func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+		offset := input.(*tg.UploadGetFileRequest).Offset
+		index := offset / downloadPartSize
+		calls[index].Add(1)
+		if offset == missing && failure.CompareAndSwap(false, true) {
+			if ctx.Err() != nil {
+				t.Error("request was canceled before the simulated connection failure")
+			}
+			return fmt.Errorf("invoke pool: rpcDoRequest: engine forcibly closed: %w", context.Canceled)
+		}
+		output.(*tg.UploadFileBox).File = &tg.UploadFile{
+			Bytes: bytes.Repeat([]byte{byte(index + 1)}, int(min(downloadPartSize, size-offset))),
+		}
+		return nil
+	}))
+	var out bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	clock := time.Time{}
+	now := func() time.Time { clock = clock.Add(time.Second); return clock }
+	err := streamDownloadParts(ctx, api, &tg.InputDocumentFileLocation{ID: 1}, size, 4, &out, now, slowDownloadPartAfter)
+	if err != nil || out.Len() != size {
+		t.Fatalf("got %d of %d bytes: %v", out.Len(), size, err)
+	}
+	for index := range calls {
+		want := int32(1)
+		if index == int(missing/downloadPartSize) {
+			want++
+		}
+		if calls[index].Load() != want {
+			t.Fatalf("part %d requested %d times, want %d", index, calls[index].Load(), want)
+		}
+		begin := index * downloadPartSize
+		n := min(downloadPartSize, size-begin)
+		if !bytes.Equal(out.Bytes()[begin:begin+n], bytes.Repeat([]byte{byte(index + 1)}, n)) {
+			t.Fatalf("corrupt data in part %d", index)
+		}
+	}
+}
+
 func TestDownloadLimitsUseTelegramConfigUpToLocalMaximum(t *testing.T) {
 	app := &tg.HelpAppConfig{Config: &tg.JSONObject{Value: []tg.JSONObjectValue{
 		{Key: "small_queue_max_active_operations_count", Value: &tg.JSONNumber{Value: 7}},
@@ -273,6 +332,7 @@ func TestOpenDownloadDCChoosesEndpointForFileDC(t *testing.T) {
 	flood := floodError{Until: 123456}
 	rpcFlood := tgerr.New(420, "FLOOD_PREMIUM_WAIT_19")
 	authError := tgerr.New(401, "AUTH_KEY_UNREGISTERED")
+	transportFlood := &codec.ProtocolErr{Code: codec.CodeTransportFlood}
 	for _, tc := range []struct {
 		name     string
 		dc       int
@@ -288,11 +348,12 @@ func TestOpenDownloadDCChoosesEndpointForFileDC(t *testing.T) {
 		{name: "falls back when the media connection closes", dc: 5, mediaErr: io.ErrUnexpectedEOF, want: []string{"media", "regular"}},
 		{name: "does not fall back during a rate limit", dc: 5, mediaErr: flood, want: []string{"media"}, wantErr: flood},
 		{name: "does not fall back on a Telegram RPC rate limit", dc: 5, mediaErr: rpcFlood, want: []string{"media"}, wantErr: rpcFlood},
+		{name: "does not fall back on a transport rate limit", dc: 5, mediaErr: transportFlood, want: []string{"media"}, wantErr: transportFlood},
 		{name: "reports an authorization error", dc: 5, mediaErr: authError, want: []string{"media"}, wantErr: authError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &recordedDownloadDC{options: options, mediaErr: tc.mediaErr, wait: tc.wait}
-			_, err := openDownloadDC(context.Background(), client, tc.dc, defaultDownloadThreads, 20*time.Millisecond)
+			_, err := openDownloadDC(context.Background(), client, tc.dc, maxDownloadConnections, 20*time.Millisecond)
 			if !errors.Is(err, tc.wantErr) || !slices.Equal(client.methods, tc.want) ||
 				client.dc != tc.dc || client.threads != 4 {
 				t.Fatalf("unexpected dial result: methods %v, DC %d, threads %d, error %v",

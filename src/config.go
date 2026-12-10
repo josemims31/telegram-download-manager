@@ -16,7 +16,6 @@ import (
 	"strings"
 )
 
-const defaultDownloadThreads = 4
 const maxConcurrentDownloads = 5
 
 type Config struct {
@@ -28,7 +27,6 @@ type Config struct {
 	AllowedClients      []netip.Prefix
 	TrustedProxies      []netip.Prefix
 	Destinations        []Destination
-	DownloadThreads     int
 	ConcurrentDownloads int
 
 	defaultDestinationID string
@@ -100,8 +98,9 @@ func loadConfig(filename string, demo bool) (Config, error) {
 	}
 	var input struct {
 		Config
-		Updates    json.RawMessage // Read legacy configuration without requiring an edit.
-		LocalRoots []string        // Legacy setting, used by the isolated demo only.
+		Updates         json.RawMessage // Read legacy configuration without requiring an edit.
+		LocalRoots      []string        // Legacy setting, used by the isolated demo only.
+		DownloadThreads json.RawMessage // Previously configurable. Downloads now adapt automatically.
 	}
 	reader := json.NewDecoder(io.LimitReader(f, 64<<10))
 	reader.DisallowUnknownFields()
@@ -184,9 +183,6 @@ func loadConfig(filename string, demo bool) (Config, error) {
 			return cfg, errors.New("trustedProxies 需要使用反向代理的具体 CIDR 地址")
 		}
 	}
-	if cfg.DownloadThreads == 0 {
-		cfg.DownloadThreads = defaultDownloadThreads
-	}
 	if cfg.ConcurrentDownloads == 0 {
 		cfg.ConcurrentDownloads = maxConcurrentDownloads
 	}
@@ -203,9 +199,6 @@ func loadConfig(filename string, demo bool) (Config, error) {
 }
 
 func validateConfig(cfg Config) error {
-	if !validDownloadThreads(cfg.DownloadThreads) {
-		return errors.New("单文件下载线程上限须为 1、2、4 或 8")
-	}
 	if cfg.ConcurrentDownloads < 1 || cfg.ConcurrentDownloads > maxConcurrentDownloads {
 		return errors.New("同时下载文件数须为 1 至 5")
 	}
@@ -259,10 +252,6 @@ func validateConfig(cfg Config) error {
 		locations[loc], ids[d.ID] = true, true
 	}
 	return nil
-}
-
-func validDownloadThreads(n int) bool {
-	return n == 1 || n == 2 || n == 4 || n == 8
 }
 
 func within(base, child string) bool {
