@@ -82,7 +82,7 @@ const english = {
     '文件已保存，Telegram 原消息删除失败': 'The file was saved. The original Telegram message could not be deleted.',
     '演示使用当前电脑上的隔离目录。': 'The demo uses isolated folders on this computer.',
     '请先退出 Telegram 账号，再更换 API 配置': 'Sign out of Telegram before changing the API credentials.',
-    '本地目录必须存在且位于允许的路径内': 'The local folder must exist within an allowed root.',
+    '本地保存路径必须是已存在的目录': 'The local save path must be an existing directory.',
     '请在配置文件中填写 Telegram API ID 和 API Hash': 'Enter Telegram API ID and hash in Settings.',
     '请先登录 Telegram 账号': 'Sign in to Telegram first.',
     '{name} 下载进度': 'Download progress for {name}',

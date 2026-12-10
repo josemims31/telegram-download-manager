@@ -141,7 +141,7 @@ func TestConfigKeepsSettingsFromBeforeWebUpdaterRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	filename := filepath.Join(root, "config.json")
-	config := `{"webPassword":"long-fixture-password","updates":{"mode":"install","repository":"fixture/project"},` +
+	config := `{"webPassword":"long-fixture-password","updates":{"mode":"install","repository":"fixture/project"},"localRoots":["./downloads"],` +
 		`"destinations":[{"id":"local","name":"Downloads","type":"local","path":"./downloads"}]}`
 	if err := os.WriteFile(filename, []byte(config), 0600); err != nil {
 		t.Fatal(err)

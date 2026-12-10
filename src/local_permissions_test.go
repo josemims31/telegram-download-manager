@@ -16,12 +16,11 @@ import (
 
 func TestNewLocalDestinationProbesAndCleans(t *testing.T) {
 	cfg, _ := fixture(t)
-	base := filepath.Dir(cfg.StateDir)
+	base := t.TempDir()
 	path := filepath.Join(base, "additional")
 	if err := os.Mkdir(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	cfg.LocalRoots = []string{base}
 	test := dashboard{cfg: cfg}
 	dests := append(cfg.Destinations, Destination{ID: "new", Name: "New", Type: "local", Path: path})
 	body, err := json.Marshal(map[string]any{"Destinations": dests})
@@ -49,6 +48,10 @@ func TestNewLocalDestinationProbesAndCleans(t *testing.T) {
 		if err := os.Chmod(path, 0700); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Chmod(base, 0100); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(base, 0700) })
 	}
 	response := save()
 	if response.Code != http.StatusOK {
@@ -56,6 +59,36 @@ func TestNewLocalDestinationProbesAndCleans(t *testing.T) {
 	}
 	if files, err := os.ReadDir(path); err != nil || len(files) != 0 {
 		t.Fatalf("test file remained: %v %v", files, err)
+	}
+}
+
+func TestLocalStorageRootRejectsSymlinkComponents(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, "directory")
+	child := filepath.Join(dir, "subfolder")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := openLocalRoot(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root.Close()
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skip("Test account cannot create symlinks")
+		}
+		t.Fatal(err)
+	}
+	for _, path := range []string{link, filepath.Join(link, "subfolder")} {
+		if root, err := openLocalRoot(path); err == nil {
+			root.Close()
+			t.Fatalf("accepted a symbolic link in %q", path)
+		}
 	}
 }
 

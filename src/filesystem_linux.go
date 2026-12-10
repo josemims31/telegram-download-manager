@@ -3,9 +3,38 @@ package main
 import (
 	"errors"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
+
+// Anchor the resolved destination without following a replaced path component.
+// O_PATH leaves execute-only parent directories usable for traversal.
+func openLocalRoot(name string) (*os.Root, error) {
+	if !filepath.IsAbs(name) {
+		return nil, os.ErrInvalid
+	}
+	const flags = unix.O_PATH | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	fd, err := unix.Open("/", flags, 0)
+	if err != nil {
+		return nil, err
+	}
+	for part := range strings.SplitSeq(strings.TrimPrefix(filepath.Clean(name), "/"), "/") {
+		if part == "" {
+			break
+		}
+		next, err := unix.Openat(fd, part, flags, 0)
+		unix.Close(fd)
+		if err != nil {
+			return nil, err
+		}
+		fd = next
+	}
+	defer unix.Close(fd)
+	return os.OpenRoot("/proc/self/fd/" + strconv.Itoa(fd))
+}
 
 func linkStaged(src localVolume, from string, dst localVolume, to string) error {
 	source, err := src.root.Open(".")

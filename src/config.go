@@ -24,13 +24,14 @@ type Config struct {
 	SecureCookies       bool
 	StateDir            string
 	Telegram            TelegramConfig
-	LocalRoots          []string
 	AllowedClients      []string
 	Destinations        []Destination
 	DownloadThreads     int
 	ConcurrentDownloads int
 
 	defaultDestinationID string
+	configFile           string
+	demoRoots            []string
 	tmpDir               string
 }
 
@@ -62,6 +63,7 @@ type Destination struct {
 	AllowPlainHTTP                           bool
 	StageBeforeSaving                        bool
 	RequireNetworkMount                      bool
+	localPath                                string
 }
 
 func (d Destination) usesStaging() bool {
@@ -96,7 +98,8 @@ func loadConfig(filename string, demo bool) (Config, error) {
 	}
 	var input struct {
 		Config
-		Updates json.RawMessage // Allow existing installations to keep their configuration as-is.
+		Updates    json.RawMessage // Read legacy configuration without requiring an edit.
+		LocalRoots []string        // Legacy setting, used by the isolated demo only.
 	}
 	reader := json.NewDecoder(io.LimitReader(f, 64<<10))
 	reader.DisallowUnknownFields()
@@ -124,6 +127,10 @@ func loadConfig(filename string, demo bool) (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
+	cfg.configFile, err = filepath.EvalSymlinks(filepath.Join(base, filepath.Base(filename)))
+	if err != nil {
+		return cfg, err
+	}
 	resolve := func(name string) string {
 		if filepath.IsAbs(name) {
 			return filepath.Clean(name)
@@ -134,9 +141,6 @@ func loadConfig(filename string, demo bool) (Config, error) {
 		cfg.StateDir = "state"
 	}
 	cfg.StateDir = resolve(cfg.StateDir)
-	for i, name := range cfg.LocalRoots {
-		cfg.LocalRoots[i] = resolve(name)
-	}
 	project := base
 	if filepath.Base(base) == "config" {
 		project = filepath.Dir(base)
@@ -153,10 +157,15 @@ func loadConfig(filename string, demo bool) (Config, error) {
 			}
 		}
 	}
-	if len(cfg.LocalRoots) == 0 {
-		for _, d := range cfg.Destinations {
-			if d.Type == "local" && d.Path != "" {
-				cfg.LocalRoots = append(cfg.LocalRoots, d.Path)
+	if demo {
+		for _, name := range input.LocalRoots {
+			cfg.demoRoots = append(cfg.demoRoots, resolve(name))
+		}
+		if len(cfg.demoRoots) == 0 {
+			for _, d := range cfg.Destinations {
+				if d.Type == "local" && d.Path != "" {
+					cfg.demoRoots = append(cfg.demoRoots, d.Path)
+				}
 			}
 		}
 	}
@@ -211,6 +220,9 @@ func validateConfig(cfg Config) error {
 		}
 		switch d.Type {
 		case "local":
+			if cfg.configFile != "" && within(d.Path, cfg.configFile) {
+				return fmt.Errorf("目录 %s 不能包含项目配置文件", d.ID)
+			}
 			if !filepath.IsAbs(d.Path) || within(d.Path, cfg.StateDir) || within(cfg.StateDir, d.Path) {
 				return fmt.Errorf("目录 %s 与项目数据目录不能互相包含", d.ID)
 			}

@@ -57,35 +57,29 @@ func (d *dashboard) getSettings(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	respond(w, 200, map[string]any{"apiID": d.cfg.Telegram.APIID, "hasAPIHash": d.cfg.Telegram.APIHash != "",
-		"destinations": destinations, "localRoots": d.cfg.LocalRoots,
+		"destinations":    destinations,
 		"downloadThreads": d.cfg.DownloadThreads, "concurrentDownloads": d.cfg.ConcurrentDownloads,
 		"demo": d.demo})
 }
 
-func validLocalDir(roots []string, value string) (string, error) {
+func validLocalDir(value string) (string, error) {
 	if !filepath.IsAbs(value) {
 		return "", errors.New("请输入本地目录的绝对路径")
 	}
-	value = filepath.Clean(value)
-	resolved, err := filepath.EvalSymlinks(value)
-	if errors.Is(err, os.ErrPermission) && slices.ContainsFunc(roots, func(root string) bool { return within(root, value) }) {
+	resolved, err := filepath.EvalSymlinks(filepath.Clean(value))
+	if errors.Is(err, os.ErrPermission) {
 		return "", err
 	}
 	if err == nil {
-		for _, root := range roots {
-			real, err := filepath.EvalSymlinks(root)
-			if err == nil && within(real, resolved) {
-				info, err := os.Stat(resolved)
-				if errors.Is(err, os.ErrPermission) {
-					return "", err
-				}
-				if err == nil && info.IsDir() {
-					return resolved, nil
-				}
-			}
+		info, err := os.Stat(resolved)
+		if errors.Is(err, os.ErrPermission) {
+			return "", err
+		}
+		if err == nil && info.IsDir() {
+			return resolved, nil
 		}
 	}
-	return "", errors.New("本地目录必须存在且位于允许的路径内")
+	return "", errors.New("本地保存路径必须是已存在的目录")
 }
 
 func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -138,15 +132,23 @@ func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 					return old.ID == t.ID && old.Type == t.Type && old.Path == t.Path
 				}); i >= 0 {
 					t.RequireNetworkMount = t.RequireNetworkMount || cfg.Destinations[i].RequireNetworkMount
+					t.localPath = cfg.Destinations[i].localPath
 					continue
 				}
-				path, err := validLocalDir(cfg.LocalRoots, t.Path)
+				path, err := validLocalDir(t.Path)
 				if errors.Is(err, os.ErrPermission) {
 					respond(w, 403, localWriteProblem(t.Path, t.RequireNetworkMount, err))
 					return
 				}
 				if err != nil {
 					problem(w, 400, err)
+					return
+				}
+				if d.demo && !slices.ContainsFunc(cfg.demoRoots, func(root string) bool {
+					real, err := filepath.EvalSymlinks(root)
+					return err == nil && within(real, path)
+				}) {
+					problem(w, 400, errors.New("演示只使用隔离的本地目录"))
 					return
 				}
 				t.Path = path

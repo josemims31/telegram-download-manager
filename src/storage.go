@@ -115,7 +115,11 @@ func splitSMB(raw string) (host, share, dir string, err error) {
 func openVolume(ctx context.Context, cfg Destination) (volume, error) {
 	switch cfg.Type {
 	case "local":
-		root, err := os.OpenRoot(cfg.Path)
+		name := cfg.localPath
+		if name == "" {
+			name = cfg.Path
+		}
+		root, err := openLocalRoot(name)
 		if err != nil {
 			return nil, err
 		}

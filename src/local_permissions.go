@@ -21,7 +21,7 @@ type directoryProblem struct {
 }
 
 func testLocalDestination(dst *Destination) error {
-	root, err := os.OpenRoot(dst.Path)
+	root, err := openLocalRoot(dst.Path)
 	if err != nil {
 		return err
 	}

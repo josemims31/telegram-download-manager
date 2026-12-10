@@ -17,7 +17,7 @@ import (
 
 const reloadExit = 76
 
-var version = "v0.1.18"
+var version = "v0.1.19"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -172,7 +172,8 @@ func prepareStorage(cfg Config) error {
 	if real, err := filepath.EvalSymlinks(stage); err == nil && real != stage {
 		return errors.New("暂存目录不能是符号链接")
 	}
-	for _, d := range cfg.Destinations {
+	for i := range cfg.Destinations {
+		d := &cfg.Destinations[i]
 		if d.Type != "local" {
 			continue
 		}
@@ -188,12 +189,16 @@ func prepareStorage(cfg Config) error {
 		if err != nil {
 			return err
 		}
+		if cfg.configFile != "" && within(real, cfg.configFile) {
+			return errors.New("下载目录不能包含项目配置文件")
+		}
 		for _, pair := range [][2]string{{state, real}, {real, state}, {stage, real}, {real, stage}} {
 			rel, err := filepath.Rel(pair[0], pair[1])
 			if err == nil && filepath.IsLocal(rel) {
 				return errors.New("下载目录不能包含项目数据，也不能放在项目数据目录内")
 			}
 		}
+		d.localPath = real
 	}
 	return nil
 }
