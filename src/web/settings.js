@@ -1,6 +1,9 @@
 (() => {
     'use strict';
+    const form = $('settings-form');
+    const cancel = $('cancel-settings');
     let settings;
+    let baseline;
 
     function createField(labelText, name, value, type = 'text') {
         const label = element('label', t(labelText));
@@ -13,12 +16,12 @@
         return label;
     }
 
-    function addRow(item) {
+    function addRow(item, expanded = !item.ID) {
         const box = element('div', undefined, 'destination-row');
         box.dataset.id = item.ID || 'dir-' + crypto.getRandomValues(new Uint32Array(2)).join('-');
         const editor = element('fieldset', undefined, 'destination-editor');
         editor.id = 'destination-editor-' + box.dataset.id;
-        editor.hidden = !!item.ID;
+        editor.hidden = !expanded;
         const name = createField('名称', 'name', item.Name);
         const nameInput = name.querySelector('input');
         const type = element('label', t('类型'));
@@ -31,7 +34,7 @@
         const path = createField('保存路径', 'path', item.Path);
         const pathInput = path.querySelector('input');
         const username = createField('账号', 'username', item.Username);
-        const password = createField('密码', 'password', '', 'password');
+        const password = createField('密码', 'password', item.Password, 'password');
         if (item.HasPassword) password.querySelector('input').placeholder = t('已设置，留空则保留');
         const plain = element('label', undefined, 'allow-http');
         const checkbox = element('input');
@@ -97,32 +100,74 @@
         if (!item.ID) nameInput.focus();
     }
 
+    function destinationRows() {
+        return Array.from($('destination-settings-list').querySelectorAll('.destination-row'));
+    }
+
+    function readDestination(row) {
+        const field = name => row.querySelector('[name="' + name + '"]');
+        return { ID: row.dataset.id, Name: field('name').value.trim(), Type: field('kind').value, Path: field('path').value.trim(),
+            Username: field('username').value.trim(), Password: field('password').value,
+            AllowPlainHTTP: field('plain').checked,
+            StageBeforeSaving: field('kind').value !== 'webdav' && field('stage').checked };
+    }
+
+    function readSettings(data = new FormData(form)) {
+        return {
+            Telegram: { APIID: Number(data.get('api-id')), APIHash: data.get('api-hash') || '' },
+            Destinations: destinationRows().map(readDestination),
+            DownloadThreads: Number(data.get('threads')),
+            ConcurrentDownloads: Number(data.get('files')),
+        };
+    }
+
+    function renderSettings(saved) {
+        const first = !settings;
+        settings = saved;
+        $('language').value = activeLanguage;
+        form.elements['api-id'].value = saved.apiID || '';
+        form.elements['api-hash'].value = '';
+        form.elements['api-hash'].placeholder = saved.hasAPIHash ? t('已设置，留空则保留') : '';
+        for (const field of $('settings-telegram').querySelectorAll('input')) field.disabled = saved.demo;
+        $('destination-settings-list').replaceChildren();
+        for (const item of saved.destinations) addRow(item);
+        $('download-threads').value = saved.downloadThreads || 8;
+        $('concurrent-downloads').value = saved.concurrentDownloads || 5;
+        baseline = readSettings();
+        if (first) {
+            $('save-settings').disabled = false;
+            cancel.disabled = false;
+        }
+    }
+
+    function settingsNotice(message, error = false, problem) {
+        const node = $('settings-notice');
+        renderNotice(node, message, error, problem);
+        if (!node.closest('[hidden]')) node.scrollIntoView({ block: 'nearest' });
+    }
+
     async function loadSettings() {
         try {
-            settings = await request('/manage/settings');
-            $('language').value = activeLanguage;
-            const form = $('settings-telegram');
-            form.elements['api-id'].value = settings.apiID || '';
-            form.elements['api-hash'].value = '';
-            form.elements['api-hash'].placeholder = settings.hasAPIHash ? t('已设置，留空则保留') : '';
-            for (const field of form.querySelectorAll('input, button')) field.disabled = settings.demo;
-            $('destination-settings-list').replaceChildren();
-            settings.destinations.forEach(addRow);
-            $('download-threads').value = settings.downloadThreads || 8;
-            $('concurrent-downloads').value = settings.concurrentDownloads || 5;
+            renderSettings(await request('/manage/settings'));
+            return true;
         } catch (err) {
-            notice(err.message, true);
+            settingsNotice(err.message, true, err.problem);
+            return false;
         }
     }
 
     async function save(params) {
         const result = await request('/manage/settings', params, 'PUT');
-        if (!result.reloading) { notice(t('设置已保存')); return; }
-        notice(t('已保存，正在重新加载设置…'));
+        if (!result.reloading) {
+            if (await loadSettings()) settingsNotice(t('设置已保存'));
+            return;
+        }
+        settingsNotice(t('已保存，正在重新加载设置…'));
         for (let i = 0; i < 50; i++) {
             await new Promise(resolve => setTimeout(resolve, 300));
             try {
                 const current = await request('/manage/settings');
+                if (current.applying) continue;
                 if (params.Telegram && current.apiID !== params.Telegram.APIID) continue;
                 if (params.Destinations && current.destinations.length !== params.Destinations.length) continue;
                 if (params.Destinations && params.Destinations.some((row, i) => {
@@ -131,39 +176,54 @@
                 })) continue;
                 if (params.DownloadThreads && current.downloadThreads !== params.DownloadThreads) continue;
                 if (params.ConcurrentDownloads && current.concurrentDownloads !== params.ConcurrentDownloads) continue;
-                if (i < 3) continue;
-                await start();
-                notice(t('设置已保存'));
+                if (!await start()) continue;
+                renderSettings(current);
+                settingsNotice(t('设置已保存'));
                 return;
             } catch {
                 // The loopback listener is briefly recycled when applying settings.
             }
         }
-        notice(t('暂时无法重新连接，请稍后刷新。'), true);
+        settingsNotice(t('暂时无法重新连接，请稍后刷新。'), true);
     }
 
     $('language').addEventListener('change', () => {
+        const drafts = destinationRows().map(row => {
+            const existing = settings.destinations.find(item => item.ID === row.dataset.id);
+            return { item: { ...existing, ...readDestination(row) }, expanded: !row.querySelector('fieldset').hidden };
+        });
         applyLanguage($('language').value);
         queueFingerprint = '';
         syncAccount(session.account);
-        renderPage();
+        $('title').textContent = t(labels.settings);
+        form.elements['api-hash'].placeholder = settings?.hasAPIHash ? t('已设置，留空则保留') : '';
+        $('destination-settings-list').replaceChildren();
+        for (const { item, expanded } of drafts) addRow(item, expanded);
+        settingsNotice('');
     });
     $('add-destination').addEventListener('click', () => { if (settings) addRow({}); });
-    submit($('settings-telegram'), async form => save({
-        Telegram: { APIID: Number(form.get('api-id')), APIHash: form.get('api-hash') },
-    }));
-    submit($('settings-destinations'), async () => {
-        const destinations = [...$('destination-settings-list').querySelectorAll('.destination-row')].map(row => {
-            const field = name => row.querySelector('[name="' + name + '"]').value.trim();
-            return { ID: row.dataset.id, Name: field('name'), Type: field('kind'), Path: field('path'),
-                Username: field('username'), Password: row.querySelector('[name="password"]').value,
-                AllowPlainHTTP: row.querySelector('[name="plain"]').checked,
-                StageBeforeSaving: field('kind') !== 'webdav' && row.querySelector('[name="stage"]').checked };
-        });
-        await save({ Destinations: destinations });
+    cancel.addEventListener('click', () => {
+        renderSettings(settings);
+        settingsNotice(t('已取消未保存的更改'));
     });
-    submit($('settings-download'), async form => save({
-        DownloadThreads: Number(form.get('threads')), ConcurrentDownloads: Number(form.get('files')),
-    }));
+    submit(form, async data => {
+        if (!form.checkValidity()) {
+            settingsNotice(t('请检查设置中的输入格式'), true);
+            return;
+        }
+        const edited = readSettings(data);
+        const params = Object.fromEntries(Object.entries(edited).filter(([key, value]) => JSON.stringify(baseline[key]) !== JSON.stringify(value)));
+        if (!Object.keys(params).length) {
+            settingsNotice(t('没有未保存的更改'));
+            return;
+        }
+        settingsNotice(t('正在保存设置…'));
+        cancel.disabled = true;
+        try {
+            await save(params);
+        } finally {
+            cancel.disabled = false;
+        }
+    }, settingsNotice);
     document.addEventListener('settings-open', loadSettings);
 })();

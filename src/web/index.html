@@ -43,7 +43,7 @@
         <h1 id="title">下载队列</h1>
         <div class="badges"><span id="demo" class="demo" hidden>演示环境</span><span id="account-status"></span><a href="#settings" class="settings-shortcut">设置</a></div>
       </header>
-      <div id="notice" role="status" hidden></div>
+      <div id="notice" class="notice" role="status" hidden></div>
       <div class="content">
         <section id="page-queue" data-page="queue">
           <div class="queue-head">
@@ -151,36 +151,40 @@
         </section>
 
         <section id="page-settings" data-page="settings" hidden>
-          <form id="settings-language" class="panel input-panel settings-card">
-            <h2>语言</h2>
-            <label for="language">界面语言</label>
-            <select id="language"><option value="zh-CN">简体中文</option><option value="en">English</option></select>
-          </form>
-          <form id="settings-telegram" class="panel input-panel settings-card">
-            <h2>Telegram API</h2>
-            <div class="fields">
-              <label>API ID<input name="api-id" type="number" min="0" max="2147483647" inputmode="numeric"></label>
-              <label>API Hash<input name="api-hash" type="password" autocomplete="off" maxlength="64"></label>
+          <form id="settings-form" novalidate>
+            <section id="settings-language" class="panel input-panel settings-card">
+              <h2>语言</h2>
+              <label for="language">界面语言</label>
+              <select id="language"><option value="zh-CN">简体中文</option><option value="en">English</option></select>
+            </section>
+            <section id="settings-telegram" class="panel input-panel settings-card">
+              <h2>Telegram API</h2>
+              <div class="fields">
+                <label>API ID<input name="api-id" type="number" min="0" max="2147483647" inputmode="numeric"></label>
+                <label>API Hash<input name="api-hash" type="password" autocomplete="off" maxlength="64"></label>
+              </div>
+              <p class="muted"><a href="https://my.telegram.org/apps" target="_blank" rel="noopener noreferrer">获取自己的 Telegram API ID 和 Hash</a></p>
+            </section>
+            <section id="settings-destinations" class="panel input-panel settings-card">
+              <h2>保存目录</h2>
+              <p class="muted">添加本地、SMB 或 WebDAV 目录。创建任务时可勾选多个。</p>
+              <div id="destination-settings-list"></div>
+              <div class="settings-buttons"><button type="button" id="add-destination">添加目录</button></div>
+            </section>
+            <section id="settings-download" class="panel input-panel settings-card">
+              <h2>下载</h2>
+              <label for="download-threads">单文件下载线程上限</label>
+              <select id="download-threads" name="threads"><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="8">8</option></select>
+              <label for="concurrent-downloads">同时下载文件数</label>
+              <select id="concurrent-downloads" name="files"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select>
+            </section>
+            <div class="settings-save-bar">
+              <div class="settings-save-buttons">
+                <button id="save-settings" class="primary" type="submit" disabled>保存</button>
+                <button id="cancel-settings" type="button" disabled>取消</button>
+              </div>
+              <div id="settings-notice" class="notice" role="status" hidden></div>
             </div>
-            <p class="muted"><a href="https://my.telegram.org/apps" target="_blank" rel="noopener noreferrer">获取自己的 Telegram API ID 和 Hash</a></p>
-            <button class="primary" type="submit">保存 API 设置</button>
-          </form>
-          <form id="settings-destinations" class="panel input-panel settings-card">
-            <h2>保存目录</h2>
-            <p class="muted">添加本地、SMB 或 WebDAV 目录。创建任务时可勾选多个。</p>
-            <div id="destination-settings-list"></div>
-            <div class="settings-buttons">
-              <button type="button" id="add-destination">添加目录</button>
-              <button type="submit" class="primary">保存目录设置</button>
-            </div>
-          </form>
-          <form id="settings-download" class="panel input-panel settings-card">
-            <h2>下载</h2>
-            <label for="download-threads">单文件下载线程上限</label>
-            <select id="download-threads" name="threads"><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="8">8</option></select>
-            <label for="concurrent-downloads">同时下载文件数</label>
-            <select id="concurrent-downloads" name="files"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select>
-            <button class="primary" type="submit">保存下载设置</button>
           </form>
         </section>
       </div>

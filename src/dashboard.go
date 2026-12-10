@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -44,7 +45,7 @@ type dashboard struct {
 	*sessionStore
 	reload   chan struct{}
 	changeMu sync.Mutex
-	applying bool
+	applying atomic.Bool
 }
 
 func newDashboard(cfg Config, w *worker, demo bool) *dashboard {

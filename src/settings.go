@@ -59,7 +59,7 @@ func (d *dashboard) getSettings(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, map[string]any{"apiID": d.cfg.Telegram.APIID, "hasAPIHash": d.cfg.Telegram.APIHash != "",
 		"destinations":    destinations,
 		"downloadThreads": d.cfg.DownloadThreads, "concurrentDownloads": d.cfg.ConcurrentDownloads,
-		"demo": d.demo})
+		"demo": d.demo, "applying": d.applying.Load()})
 }
 
 func validLocalDir(value string) (string, error) {
@@ -94,7 +94,7 @@ func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	d.changeMu.Lock()
 	defer d.changeMu.Unlock()
-	if d.applying {
+	if d.applying.Load() {
 		problem(w, 409, errors.New("正在应用其他设置，请刷新后再试"))
 		return
 	}
@@ -202,7 +202,7 @@ func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 		problem(w, 500, errors.New("无法保存后台设置"))
 		return
 	}
-	d.applying = true
+	d.applying.Store(true)
 	respond(w, 200, map[string]bool{"reloading": true})
 	time.AfterFunc(250*time.Millisecond, func() {
 		select {

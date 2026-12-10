@@ -57,6 +57,15 @@ func TestNewLocalDestinationProbesAndCleans(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("writable destination was rejected: %d %s", response.Code, response.Body.String())
 	}
+	status := httptest.NewRecorder()
+	test.getSettings(status, httptest.NewRequest("GET", "/manage/settings", nil))
+	var settings struct {
+		Applying     bool
+		Destinations []Destination
+	}
+	if err := json.Unmarshal(status.Body.Bytes(), &settings); err != nil || !settings.Applying || len(settings.Destinations) != len(cfg.Destinations) {
+		t.Fatalf("expected pending reload with original destinations: %s (%v)", status.Body, err)
+	}
 	if files, err := os.ReadDir(path); err != nil || len(files) != 0 {
 		t.Fatalf("test file remained: %v %v", files, err)
 	}

@@ -62,7 +62,10 @@ async function request(route, body, method = 'POST') {
 }
 
 function notice(message = '', error = false, problem) {
-    const node = $('notice');
+    renderNotice($('notice'), message, error, problem);
+}
+
+function renderNotice(node, message, error, problem) {
     node.hidden = !message;
     node.textContent = message;
     node.classList.toggle('error', error);
@@ -132,7 +135,7 @@ async function start() {
         session = await request('/manage/state');
     } catch {
         showLogin();
-        return;
+        return false;
     }
     $('auth').hidden = true;
     $('dashboard').hidden = false;
@@ -141,6 +144,7 @@ async function start() {
     syncAccount(session.account);
     fillDestinations();
     renderPage();
+    return true;
 }
 
 function renderPage() {
@@ -169,14 +173,14 @@ function renderPage() {
     if (page === 'settings') document.dispatchEvent(new Event('settings-open'));
 }
 
-function submit(form, action) {
+function submit(form, action, report = notice) {
     form.addEventListener('submit', async event => {
         event.preventDefault();
         const send = form.querySelector('button[type=submit]');
         if (send?.disabled) return;
         if (send) send.disabled = true;
         try { await action(new FormData(form)); }
-        catch (e) { notice(e.message, true, e.problem); }
+        catch (e) { report(e.message, true, e.problem); }
         finally { if (send) send.disabled = false; }
     });
 }
