@@ -71,13 +71,20 @@ func validLocalDir(roots []string, value string) (string, error) {
 		return "", errors.New("请输入本地目录的绝对路径")
 	}
 	value = filepath.Clean(value)
-	if value, err := filepath.EvalSymlinks(value); err == nil {
+	resolved, err := filepath.EvalSymlinks(value)
+	if errors.Is(err, os.ErrPermission) && slices.ContainsFunc(roots, func(root string) bool { return within(root, value) }) {
+		return "", err
+	}
+	if err == nil {
 		for _, root := range roots {
 			real, err := filepath.EvalSymlinks(root)
-			if err == nil && within(real, value) {
-				info, err := os.Stat(value)
+			if err == nil && within(real, resolved) {
+				info, err := os.Stat(resolved)
+				if errors.Is(err, os.ErrPermission) {
+					return "", err
+				}
 				if err == nil && info.IsDir() {
-					return value, nil
+					return resolved, nil
 				}
 			}
 		}
@@ -92,6 +99,10 @@ func (d *dashboard) localFolders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dir, err := validLocalDir(d.cfg.LocalRoots, value)
+	if errors.Is(err, os.ErrPermission) {
+		problem(w, 403, errors.New("没有读取本地目录的权限"))
+		return
+	}
 	if err != nil {
 		problem(w, 400, err)
 		return
@@ -143,6 +154,7 @@ func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var newLocal []*Destination
 	if form.Destinations != nil {
 		dests := slices.Clone(*form.Destinations)
 		if id := cfg.defaultDestinationID; id != "" && !slices.ContainsFunc(dests, func(item Destination) bool {
@@ -155,22 +167,24 @@ func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 			t := &dests[i]
 			t.Path, t.Name = strings.TrimSpace(t.Path), strings.TrimSpace(t.Name)
 			if t.Type == "local" {
+				t.Username, t.Password = "", ""
+				if i := slices.IndexFunc(cfg.Destinations, func(old Destination) bool {
+					return old.ID == t.ID && old.Type == t.Type && old.Path == t.Path
+				}); i >= 0 {
+					t.RequireNetworkMount = t.RequireNetworkMount || cfg.Destinations[i].RequireNetworkMount
+					continue
+				}
 				path, err := validLocalDir(cfg.LocalRoots, t.Path)
+				if errors.Is(err, os.ErrPermission) {
+					respond(w, 403, localWriteProblem(t.Path, t.RequireNetworkMount, err))
+					return
+				}
 				if err != nil {
 					problem(w, 400, err)
 					return
 				}
-				t.Path, t.Username, t.Password = path, "", ""
-				if root, err := os.OpenRoot(path); err == nil {
-					t.RequireNetworkMount = t.RequireNetworkMount || networkVolume(root)
-					root.Close()
-				}
-				for _, old := range cfg.Destinations {
-					if t.ID == old.ID && t.Type == old.Type && t.Path == old.Path && old.RequireNetworkMount {
-						t.RequireNetworkMount = true
-						break
-					}
-				}
+				t.Path = path
+				newLocal = append(newLocal, t)
 			} else {
 				if d.demo {
 					problem(w, 400, errors.New("演示只使用隔离的本地目录"))
@@ -200,6 +214,12 @@ func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 	if err := validateConfig(cfg); err != nil {
 		problem(w, 400, err)
 		return
+	}
+	for _, dst := range newLocal {
+		if err := testLocalDestination(dst); err != nil {
+			respond(w, 400, localWriteProblem(dst.Path, dst.RequireNetworkMount, err))
+			return
+		}
 	}
 	if cfg.Telegram == d.cfg.Telegram && cfg.Updates.Mode == d.cfg.Updates.Mode && cfg.DownloadThreads == d.cfg.DownloadThreads &&
 		cfg.ConcurrentDownloads == d.cfg.ConcurrentDownloads && reflect.DeepEqual(cfg.Destinations, d.cfg.Destinations) {

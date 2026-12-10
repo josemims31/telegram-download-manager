@@ -123,6 +123,8 @@ Under **Settings → Download destinations → Edit**, enable **Stage locally be
 
 For existing installations, rerun the install command to create `tmp/` and grant the service write access. The web updater updates the executable.
 
+When you add a local destination or change its path, the dashboard tests write access as the service account. If the test fails, it shows the reason and relevant permission commands or systemd settings.
+
 The service uses a dedicated system account. To write to another local destination, grant that account access and add the path to `ReadWritePaths` with `systemctl edit telegram-download-manager`.
 
 ### Preview

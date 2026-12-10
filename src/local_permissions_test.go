@@ -1,0 +1,90 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func TestNewLocalDestinationProbesAndCleans(t *testing.T) {
+	cfg, _ := fixture(t)
+	base := filepath.Dir(cfg.StateDir)
+	path := filepath.Join(base, "additional")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg.LocalRoots = []string{base}
+	cfg.Updates.Mode = "manual"
+	test := dashboard{cfg: cfg}
+	dests := append(cfg.Destinations, Destination{ID: "new", Name: "New", Type: "local", Path: path})
+	body, err := json.Marshal(map[string]any{"Destinations": dests})
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest("PUT", "/manage/settings", bytes.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		test.putSettings(w, r)
+		return w
+	}
+	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
+		if err := os.Chmod(path, 0500); err != nil {
+			t.Fatal(err)
+		}
+		response := save()
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "setfacl") {
+			t.Fatalf("expected permission guidance: %d %s", response.Code, response.Body.String())
+		}
+		if _, err := os.Stat(filepath.Join(cfg.StateDir, "web-settings.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("invalid destination was saved", err)
+		}
+		if err := os.Chmod(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	response := save()
+	if response.Code != http.StatusOK {
+		t.Fatalf("writable destination was rejected: %d %s", response.Code, response.Body.String())
+	}
+	if files, err := os.ReadDir(path); err != nil || len(files) != 0 {
+		t.Fatalf("test file remained: %v %v", files, err)
+	}
+}
+
+func TestReadOnlyLocalDestinationSuggestsServiceOverride(t *testing.T) {
+	result := localWriteProblem("/mnt/it's 50%", false, syscall.EROFS)
+	if result.Error != "下载服务看到的目录是只读的" {
+		t.Fatal(result)
+	}
+	if runtime.GOOS == "linux" {
+		if len(result.Commands) != 3 || !strings.Contains(result.Commands[1], `ReadWritePaths="-/mnt/it's 50%%"`) {
+			t.Fatalf("unexpected systemd configuration: %v", result.Commands)
+		}
+		fixture := os.Getenv("TDM_TEST_READONLY_DIR")
+		if fixture != "" {
+			err := testLocalDestination(&Destination{Type: "local", Path: fixture})
+			if !errors.Is(err, syscall.EROFS) {
+				t.Fatalf("read-only systemd path returned %v", err)
+			}
+		}
+	}
+}
+
+func TestLocalPermissionCommandQuotesPath(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux ACL command")
+	}
+	p := localWriteProblem("/opt/it's $test", false, os.ErrPermission)
+	if len(p.Commands) != 1 || !strings.HasSuffix(p.Commands[0], `-- '/opt/it'"'"'s $test'`) {
+		t.Fatalf("unquoted path: %v", p.Commands)
+	}
+}

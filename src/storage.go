@@ -121,7 +121,7 @@ func openVolume(ctx context.Context, cfg Destination) (volume, error) {
 		}
 		if cfg.RequireNetworkMount && !networkVolume(root) {
 			root.Close()
-			return nil, errors.New("网络保存目录未挂载")
+			return nil, errNetworkMount
 		}
 		return localVolume{root}, nil
 	case "smb":

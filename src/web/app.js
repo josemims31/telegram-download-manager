@@ -58,16 +58,21 @@ async function request(route, body, method = 'POST') {
     const result = await response.json();
     if (!response.ok) {
         if (response.status === 401 && route !== '/login') showLogin();
-        throw new Error(t(result.error || '操作未完成'));
+        throw Object.assign(new Error(t(result.error || '操作未完成')), {problem: result});
     }
     return result;
 }
 
-function notice(message = '', error = false) {
+function notice(message = '', error = false, problem) {
     const node = $('notice');
     node.hidden = !message;
     node.textContent = message;
     node.classList.toggle('error', error);
+    if (!problem) return;
+    if (problem.path) node.append(element('div', problem.path, 'notice-path'));
+    if (problem.hint) node.append(element('div', t(problem.hint)));
+    if (problem.detail) node.append(element('div', problem.detail));
+    for (const command of problem.commands || []) node.append(element('pre', command));
 }
 
 function showLogin() {
@@ -177,7 +182,7 @@ function submit(form, action) {
         if (send?.disabled) return;
         if (send) send.disabled = true;
         try { await action(new FormData(form)); }
-        catch (e) { notice(e.message, true); }
+        catch (e) { notice(e.message, true, e.problem); }
         finally { if (send) send.disabled = false; }
     });
 }

@@ -273,6 +273,16 @@ h2 {
     border-radius: 6px;
     color: #16466a
 }
+#notice .notice-path { overflow-wrap: anywhere; }
+#notice pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+    padding: 6px 8px;
+    margin: 6px 0 0;
+    background: #fff;
+    border-radius: 4px;
+}
 #notice.error {
     background: #fbe8eb;
     color: var(--danger)
