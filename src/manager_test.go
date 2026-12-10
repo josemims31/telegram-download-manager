@@ -246,7 +246,7 @@ func TestDefaultDestinationCannotBeRemoved(t *testing.T) {
 	remove.Header.Set("Content-Type", "application/json")
 	reply := httptest.NewRecorder()
 	d.putSettings(reply, remove)
-	if reply.Code != http.StatusBadRequest || !strings.Contains(reply.Body.String(), "默认保存目录不可移除") {
+	if reply.Code != http.StatusBadRequest || !strings.Contains(reply.Body.String(), "默认下载目录不可移除") {
 		t.Fatalf("expected protected destination error: %d %s", reply.Code, reply.Body.String())
 	}
 }

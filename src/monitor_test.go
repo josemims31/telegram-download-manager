@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gotd/td/bin"
@@ -14,13 +16,67 @@ type monitorFixture struct {
 	demoSource
 	pages   map[int]HistoryPage
 	deleted []int
+	reads   int
+	latest  int
 }
 
-func (s *monitorFixture) history(_ context.Context, task Task, _ int) (HistoryPage, error) {
+func (s *monitorFixture) history(_ context.Context, task Task, limit int) (HistoryPage, error) {
+	s.reads++
+	if limit == 1 && task.MinID == 0 {
+		return HistoryPage{Highest: s.latest}, nil
+	}
 	if page, ok := s.pages[task.Cursor]; ok && task.MinID == 100 {
 		return page, nil
 	}
 	return HistoryPage{Done: true}, nil
+}
+
+func TestMonitorCanSaveAnEmptySelectionAndResumeFromLatestMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"no destinations", `{"Targets":[],"MediaTypes":["video"]}`},
+		{"no types", `{"Targets":["local"],"MediaTypes":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, q := fixture(t)
+			ctx := context.Background()
+			source := &monitorFixture{latest: 150}
+			w := newWorker(cfg, q, source)
+			d := &dashboard{cfg: cfg, worker: w}
+			put := func(body string) {
+				t.Helper()
+				req := httptest.NewRequest("PUT", "/manage/monitors",
+					strings.NewReader(`{"Key":"channel:15220","DeleteAfter":true,`+body[1:]))
+				req.Header.Set("Content-Type", "application/json")
+				reply := httptest.NewRecorder()
+				d.putMonitor(reply, req)
+				if reply.Code != 200 {
+					t.Fatalf("save returned %d: %s", reply.Code, reply.Body.String())
+				}
+			}
+			peer := demoChats[0]
+			old := channelMonitor{monitorOptions: monitorOptions{Peer: peer, Targets: []string{"local"}},
+				Owner: 1, Revision: newID(), Cursor: 100}
+			if saved, err := q.putMonitor(ctx, old, "", false); err != nil || !saved {
+				t.Fatal(saved, err)
+			}
+			put(tc.body)
+			rule, err := q.monitor(ctx, 1, peer)
+			if err != nil || rule.enabled() || rule.Revision == old.Revision {
+				t.Fatalf("expected disabled rule, got %+v: %v", rule, err)
+			}
+			if err := w.checkMonitor(ctx, rule); err != nil || source.reads != 0 {
+				t.Fatalf("disabled rule requested history: %d reads, %v", source.reads, err)
+			}
+			put(`{"Targets":["local"],"MediaTypes":["video"]}`)
+			rule, err = q.monitor(ctx, 1, peer)
+			if err != nil || !rule.enabled() || rule.Cursor != 150 || source.reads != 1 {
+				t.Fatalf("expected re-enabled rule starting at the current message: %+v, %d reads, %v", rule, source.reads, err)
+			}
+		})
+	}
 }
 
 func (s *monitorFixture) deleteSourceMessage(_ context.Context, _ int64, _ Peer, id int) error {
@@ -45,7 +101,7 @@ func TestChannelMonitorResumesOnlyNewMessages(t *testing.T) {
 		Revision:       newID(),
 		Cursor:         100,
 	}
-	if saved, err := q.putMonitor(ctx, rule, ""); err != nil || !saved {
+	if saved, err := q.putMonitor(ctx, rule, "", false); err != nil || !saved {
 		t.Fatal(saved, err)
 	}
 	if err := w.checkMonitor(ctx, rule); err != nil {
@@ -84,7 +140,7 @@ func TestMonitorQueuesOnlySelectedMediaAndAdvancesCursor(t *testing.T) {
 			MediaTypes: []string{"video"}, DeleteAfter: true},
 		Owner: 1, Revision: newID(), Cursor: 100,
 	}
-	if saved, err := q.putMonitor(ctx, rule, ""); !saved || err != nil {
+	if saved, err := q.putMonitor(ctx, rule, "", false); !saved || err != nil {
 		t.Fatal(saved, err)
 	}
 	if err := w.checkMonitor(ctx, rule); err != nil {
@@ -130,7 +186,7 @@ func TestChannelMonitorDeletesOnlyCompletedMessage(t *testing.T) {
 	peer := Peer{Kind: "channel", ID: 12, Broadcast: true}
 	rule := channelMonitor{monitorOptions: monitorOptions{Peer: peer, Targets: []string{"local", "second"}, DeleteAfter: true},
 		Owner: 1, Revision: newID()}
-	if saved, err := q.putMonitor(ctx, rule, ""); err != nil || !saved {
+	if saved, err := q.putMonitor(ctx, rule, "", false); err != nil || !saved {
 		t.Fatal(saved, err)
 	}
 	for _, entry := range []struct {
@@ -198,7 +254,7 @@ func TestMonitorPeerKeysAndPublicLinks(t *testing.T) {
 	for _, kind := range []string{"channel", "chat", "user", "self"} {
 		rule := channelMonitor{monitorOptions: monitorOptions{Peer: Peer{Kind: kind, ID: 1}, Targets: []string{"local"}},
 			Owner: 42, Revision: newID(), Cursor: 7}
-		if saved, err := q.putMonitor(ctx, rule, ""); !saved || err != nil {
+		if saved, err := q.putMonitor(ctx, rule, "", false); !saved || err != nil {
 			t.Fatal(kind, saved, err)
 		}
 	}

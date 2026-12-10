@@ -115,7 +115,7 @@ func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 		if id := cfg.defaultDestinationID; id != "" && !slices.ContainsFunc(dests, func(item Destination) bool {
 			return item.ID == id
 		}) {
-			problem(w, 400, errors.New("默认保存目录不可移除"))
+			problem(w, 400, errors.New("默认下载目录不可移除"))
 			return
 		}
 		for i := range dests {

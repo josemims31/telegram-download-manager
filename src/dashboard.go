@@ -285,7 +285,7 @@ func (d *dashboard) enqueueLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !d.targetsAllowed(input.Targets) || len(input.Links) == 0 || len(input.Links) > 100 {
-		problem(w, 400, errors.New("请选择保存目录，每次可添加 1 至 100 条链接"))
+		problem(w, 400, errors.New("请选择下载目录，每次可添加 1 至 100 条链接"))
 		return
 	}
 	if d.worker.source.state().Step != "ready" {
@@ -335,7 +335,7 @@ func (d *dashboard) enqueueHistory(w http.ResponseWriter, r *http.Request) {
 	if !d.targetsAllowed(input.Targets) || input.Chat == "" || len(input.Chat) > 100 || input.Limit < 0 || input.Limit > 50000 ||
 		input.Offset < 0 || input.From < 0 || input.Before < 0 || input.Before > 0 && input.From >= input.Before ||
 		!slices.Contains([]string{"older", "newer", "rescan"}, input.Mode) {
-		problem(w, 400, errors.New("请检查聊天、范围、条数和保存目录"))
+		problem(w, 400, errors.New("请检查聊天、范围、条数和下载目录"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
@@ -419,12 +419,12 @@ func (d *dashboard) account(w http.ResponseWriter, r *http.Request) {
 func (d *dashboard) openDirectory(w http.ResponseWriter, r *http.Request, id string) (volume, bool) {
 	dst, ok := d.worker.targets[id]
 	if !ok {
-		problem(w, 404, errors.New("找不到保存目录"))
+		problem(w, 404, errors.New("找不到下载目录"))
 		return nil, false
 	}
 	v, err := openVolume(r.Context(), dst)
 	if err != nil {
-		problem(w, 503, errors.New("保存目录不可用，请检查连接和权限"))
+		problem(w, 503, errors.New("下载目录不可用，请检查连接和权限"))
 		return nil, false
 	}
 	return v, true

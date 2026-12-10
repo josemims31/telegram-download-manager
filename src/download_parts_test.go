@@ -49,7 +49,7 @@ func TestParallelDownloadWritesOrderedParts(t *testing.T) {
 	var out bytes.Buffer
 	now := time.Time{}
 	clock := func() time.Time { now = now.Add(time.Second); return now }
-	if err := streamDownloadParts(ctx, api, loc, int64(len(file)), 2, &out, clock, slowDownloadPartAfter); err != nil {
+	if err := streamDownloadParts(ctx, api, loc, int64(len(file)), 0, 2, &out, clock, slowDownloadPartAfter); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(file, out.Bytes()) {
@@ -63,7 +63,7 @@ func TestParallelDownloadRejectsShortChunkBeforeWritingBatch(t *testing.T) {
 		return nil
 	}))
 	var out bytes.Buffer
-	if err := streamDownloadParts(context.Background(), api, &tg.InputDocumentFileLocation{ID: 1}, 2*downloadPartSize, 2, &out, time.Now, slowDownloadPartAfter); err == nil || out.Len() != 0 {
+	if err := streamDownloadParts(context.Background(), api, &tg.InputDocumentFileLocation{ID: 1}, 2*downloadPartSize, 0, 2, &out, time.Now, slowDownloadPartAfter); err == nil || out.Len() != 0 {
 		t.Fatal("invalid batch was accepted", err, out.Len())
 	}
 }
@@ -94,7 +94,7 @@ func TestParallelDownloadReusesSlotsWhileWaitingForEarlierPart(t *testing.T) {
 	var out bytes.Buffer
 	now := time.Time{}
 	clock := func() time.Time { now = now.Add(time.Second); return now }
-	if err := streamDownloadParts(ctx, api, &tg.InputDocumentFileLocation{ID: 1}, (lastPart+1)*downloadPartSize, 2, &out, clock, slowDownloadPartAfter); err != nil {
+	if err := streamDownloadParts(ctx, api, &tg.InputDocumentFileLocation{ID: 1}, (lastPart+1)*downloadPartSize, 0, 2, &out, clock, slowDownloadPartAfter); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i <= lastPart; i++ {
@@ -175,7 +175,7 @@ func TestParallelDownloadSlowPartHandoff(t *testing.T) {
 			var out bytes.Buffer
 			now := time.Time{}
 			clock := func() time.Time { now = now.Add(time.Second); return now }
-			err := streamDownloadParts(ctx, api, loc, size, tc.threads, &out, clock, 40*time.Millisecond)
+			err := streamDownloadParts(ctx, api, loc, size, 0, tc.threads, &out, clock, 40*time.Millisecond)
 			if attempts.Load() != 2 || inFlight.Load() != 0 {
 				t.Fatalf("expected one handoff and cleanup, attempts %d, active %d: %v", attempts.Load(), inFlight.Load(), err)
 			}
@@ -224,8 +224,8 @@ func TestDownloadRampStartsAtOneAndSlowsOnThroughputDrop(t *testing.T) {
 
 func TestDownloadRampLowersCeilingAfterRepeatedDisconnects(t *testing.T) {
 	start := time.Now()
-	ramp := downloadRamp{threads: 4, limit: maxDownloadConnections, started: start}
-	for i, want := range []int{4, 2, 2, 1, 1} {
+	ramp := downloadRamp{threads: maxDownloadConnections, limit: maxDownloadConnections, started: start}
+	for i, want := range []int{2, 1, 1, 1} {
 		ramp.disconnected()
 		ramp.observe(start.Add(time.Duration(i+1)*time.Second), int64((i+1)*downloadPartSize))
 		if ramp.threads != want || ramp.limit != want {
@@ -259,7 +259,7 @@ func TestDownloadResumesAtMissingPartAfterConnectionCloses(t *testing.T) {
 	defer cancel()
 	clock := time.Time{}
 	now := func() time.Time { clock = clock.Add(time.Second); return clock }
-	err := streamDownloadParts(ctx, api, &tg.InputDocumentFileLocation{ID: 1}, size, 4, &out, now, slowDownloadPartAfter)
+	err := streamDownloadParts(ctx, api, &tg.InputDocumentFileLocation{ID: 1}, size, 0, maxDownloadConnections, &out, now, slowDownloadPartAfter)
 	if err != nil || out.Len() != size {
 		t.Fatalf("got %d of %d bytes: %v", out.Len(), size, err)
 	}
@@ -299,6 +299,8 @@ type recordedDownloadDC struct {
 	threads  int64
 	mediaErr error
 	wait     bool
+	media    gotd.CloseInvoker
+	regular  gotd.CloseInvoker
 }
 
 func (d *recordedDownloadDC) Config() tg.Config {
@@ -308,7 +310,7 @@ func (d *recordedDownloadDC) Config() tg.Config {
 func (d *recordedDownloadDC) DC(_ context.Context, dc int, threads int64) (gotd.CloseInvoker, error) {
 	d.methods = append(d.methods, "regular")
 	d.dc, d.threads = dc, threads
-	return nil, nil
+	return d.regular, nil
 }
 
 func (d *recordedDownloadDC) MediaOnly(ctx context.Context, dc int, threads int64) (gotd.CloseInvoker, error) {
@@ -318,7 +320,50 @@ func (d *recordedDownloadDC) MediaOnly(ctx context.Context, dc int, threads int6
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	return nil, d.mediaErr
+	return d.media, d.mediaErr
+}
+
+type downloadDCFixture struct {
+	gotd.InvokeFunc
+	closed bool
+}
+
+func (c *downloadDCFixture) Close() error {
+	c.closed = true
+	return nil
+}
+
+func TestDedicatedDownloadResumesOnOrdinaryAddressWithoutRepeatingPrefix(t *testing.T) {
+	const size = downloadPartSize + 11
+	first := bytes.Repeat([]byte{1}, downloadPartSize)
+	last := bytes.Repeat([]byte{2}, size-downloadPartSize)
+	media := &downloadDCFixture{InvokeFunc: func(_ context.Context, input bin.Encoder, result bin.Decoder) error {
+		if input.(*tg.UploadGetFileRequest).Offset == 0 {
+			result.(*tg.UploadFileBox).File = &tg.UploadFile{Bytes: first}
+			return nil
+		}
+		return io.ErrUnexpectedEOF
+	}}
+	ordinary := &downloadDCFixture{InvokeFunc: func(_ context.Context, input bin.Encoder, result bin.Decoder) error {
+		if got := input.(*tg.UploadGetFileRequest).Offset; got != downloadPartSize || !media.closed {
+			return fmt.Errorf("fallback requested offset %d with media closed = %v", got, media.closed)
+		}
+		result.(*tg.UploadFileBox).File = &tg.UploadFile{Bytes: last}
+		return nil
+	}}
+	client := &recordedDownloadDC{
+		options: []tg.DCOption{{ID: 5, MediaOnly: true}},
+		media:   media, regular: ordinary,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	guard := gotd.MiddlewareFunc(func(next tg.Invoker) gotd.InvokeFunc { return next.Invoke })
+	err := streamDownloadDC(ctx, client, guard, 5, &tg.InputDocumentFileLocation{ID: 1}, size, &out)
+	if err != nil || !ordinary.closed || client.dc != 5 || client.threads != 1 ||
+		!slices.Equal(client.methods, []string{"media", "regular"}) || !bytes.Equal(out.Bytes(), append(first, last...)) {
+		t.Fatalf("fallback methods %v, DC %d, threads %d, bytes %d: %v", client.methods, client.dc, client.threads, out.Len(), err)
+	}
 }
 
 func TestOpenDownloadDCChoosesEndpointForFileDC(t *testing.T) {
@@ -353,9 +398,10 @@ func TestOpenDownloadDCChoosesEndpointForFileDC(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &recordedDownloadDC{options: options, mediaErr: tc.mediaErr, wait: tc.wait}
-			_, err := openDownloadDC(context.Background(), client, tc.dc, maxDownloadConnections, 20*time.Millisecond)
+			_, dedicated, err := openDownloadDC(context.Background(), client, tc.dc, maxDownloadConnections, 20*time.Millisecond)
 			if !errors.Is(err, tc.wantErr) || !slices.Equal(client.methods, tc.want) ||
-				client.dc != tc.dc || client.threads != 4 {
+				client.dc != tc.dc || client.threads != maxDownloadConnections ||
+				dedicated != (tc.wantErr == nil && slices.Equal(tc.want, []string{"media"})) {
 				t.Fatalf("unexpected dial result: methods %v, DC %d, threads %d, error %v",
 					client.methods, client.dc, client.threads, err)
 			}
@@ -367,7 +413,7 @@ func TestOpenDownloadDCDoesNotFallBackAfterTaskCancellation(t *testing.T) {
 	client := &recordedDownloadDC{options: []tg.DCOption{{ID: 5, MediaOnly: true}}, wait: true}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	_, err := openDownloadDC(ctx, client, 5, 4, time.Second)
+	_, _, err := openDownloadDC(ctx, client, 5, maxDownloadConnections, time.Second)
 	if !errors.Is(err, context.DeadlineExceeded) || !slices.Equal(client.methods, []string{"media"}) {
 		t.Fatalf("canceled download retried the connection: %v, %v", client.methods, err)
 	}

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -25,6 +24,7 @@ import (
 	"github.com/gotd/td/session"
 	gotd "github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
+	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/telegram/peers"
 	"github.com/gotd/td/telegram/query"
 	"github.com/gotd/td/tg"
@@ -863,9 +863,9 @@ type downloadDCClient interface {
 
 const mediaDCConnectTimeout = 12 * time.Second
 
-func openDownloadDC(ctx context.Context, client downloadDCClient, dc int, threads int64, connectTimeout time.Duration) (gotd.CloseInvoker, error) {
+func openDownloadDC(ctx context.Context, client downloadDCClient, dc int, threads int64, connectTimeout time.Duration) (gotd.CloseInvoker, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for _, option := range client.Config().DCOptions {
 		if option.ID != dc || !option.MediaOnly || option.CDN {
@@ -878,21 +878,57 @@ func openDownloadDC(ctx context.Context, client downloadDCClient, dc int, thread
 		timeout := errors.Is(connect.Err(), context.DeadlineExceeded)
 		cancel()
 		if err == nil {
-			return conn, nil
+			return conn, true, nil
 		}
 		if isDownloadProtocolError(err) {
-			return nil, err
+			return nil, false, err
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		var networkError net.Error
-		if !timeout && !errors.As(err, &networkError) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			return nil, err
+		if !timeout && !isDownloadDisconnect(err) {
+			return nil, false, err
 		}
 		break
 	}
-	return client.DC(ctx, dc, threads)
+	conn, err := client.DC(ctx, dc, threads)
+	return conn, false, err
+}
+
+func streamDownloadDC(ctx context.Context, client downloadDCClient, guard gotd.MiddlewareFunc, dc int, loc tg.InputFileLocationClass, size int64, w io.Writer) error {
+	threads := 1
+	if size > downloadPartSize {
+		threads = maxDownloadConnections
+	}
+	session, dedicated, err := openDownloadDC(ctx, client, dc, int64(threads), mediaDCConnectTimeout)
+	if err != nil {
+		return err
+	}
+	api := tg.NewClient(guard.Handle(session))
+	if size <= 0 {
+		defer session.Close()
+		_, err := downloader.NewDownloader().WithAllowCDN(false).Download(api, loc).Stream(ctx, w)
+		return err
+	}
+	err = streamDownloadParts(ctx, api, loc, size, 0, threads, w, time.Now, slowDownloadPartAfter)
+	_ = session.Close()
+
+	var interrupted *downloadInterrupted
+	if !dedicated || !errors.As(err, &interrupted) {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// The dedicated connection exhausted its retries after reducing
+	// concurrency. Keep the written prefix and resume on the same DC.
+	session, err = client.DC(ctx, dc, 1)
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+	api = tg.NewClient(guard.Handle(session))
+	return streamDownloadParts(ctx, api, loc, size, interrupted.offset, 1, w, time.Now, slowDownloadPartAfter)
 }
 
 func (a *account) media(ctx context.Context, owner int64, p Peer, id int) (Media, error) {
@@ -934,22 +970,8 @@ func (a *account) media(ctx context.Context, owner int64, p Peer, id int) (Media
 			_, err := c.Download(loc).Stream(ctx, w)
 			return err
 		}
-		threads := 1
-		if data.Size > downloadPartSize {
-			threads = min(maxDownloadConnections, int((data.Size-1)/downloadPartSize+1))
-		}
 		client := mediaDownloadClient{Client: c, account: a, lifetime: ctx, config: c.Config()}
-		session, err := openDownloadDC(ctx, client, dc, int64(threads), mediaDCConnectTimeout)
-		if err != nil {
-			return err
-		}
-		defer session.Close()
-		api := tg.NewClient(gotd.MiddlewareFunc(a.guard).Handle(session))
-		if data.Size > 0 {
-			return streamDownloadParts(ctx, api, loc, data.Size, threads, w, time.Now, slowDownloadPartAfter)
-		}
-		_, err = c.Downloader().WithAllowCDN(false).Download(api, loc).Stream(ctx, w)
-		return err
+		return streamDownloadDC(ctx, client, gotd.MiddlewareFunc(a.guard), dc, loc, data.Size, w)
 	}
 	return data, nil
 }

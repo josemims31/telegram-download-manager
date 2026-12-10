@@ -84,7 +84,13 @@ function showLogin() {
 }
 
 function fillDestinations() {
+    let lastLinkTargets;
+    try {
+        const saved = JSON.parse(localStorage.getItem('tdm-link-targets'));
+        if (Array.isArray(saved)) lastLinkTargets = new Set(saved);
+    } catch {}
     for (const container of document.querySelectorAll('[data-destinations]')) {
+        const remembered = container.closest('#new-link') && session.destinations.some(item => lastLinkTargets?.has(item.ID));
         container.replaceChildren();
         for (const [index, item] of session.destinations.entries()) {
             const label = element('label');
@@ -92,7 +98,7 @@ function fillDestinations() {
             input.type = 'checkbox';
             input.name = 'target';
             input.value = item.ID;
-            input.checked = index === 0;
+            input.checked = remembered ? lastLinkTargets.has(item.ID) : index === 0;
             label.append(input, document.createTextNode(item.Name), element('span', t(typeLabel[item.Type])));
             container.append(label);
         }
@@ -201,8 +207,10 @@ $('logout').addEventListener('click', async () => {
 window.addEventListener('hashchange', renderPage);
 
 submit($('new-link'), async fields => {
+    const targets = fields.getAll('target');
     await request('/manage/link', { links: fields.get('links').split(/\r?\n/).map(s => s.trim()).filter(Boolean),
-        targets: fields.getAll('target') });
+        targets });
+    try { localStorage.setItem('tdm-link-targets', JSON.stringify(targets)); } catch {}
     $('links').value = '';
     location.hash = 'queue';
 });

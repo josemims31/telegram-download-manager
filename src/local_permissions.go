@@ -10,7 +10,7 @@ import (
 	"unicode"
 )
 
-var errNetworkMount = errors.New("网络保存目录未挂载")
+var errNetworkMount = errors.New("网络下载目录未挂载")
 
 type directoryProblem struct {
 	Error    string   `json:"error"`
@@ -43,7 +43,7 @@ func testLocalDestination(dst *Destination) error {
 }
 
 func localWriteProblem(path string, network bool, err error) directoryProblem {
-	result := directoryProblem{Error: "无法在本地保存目录写入", Path: path}
+	result := directoryProblem{Error: "无法在本地下载目录写入", Path: path}
 	if errors.Is(err, errNetworkMount) {
 		result.Error = errNetworkMount.Error()
 		return result

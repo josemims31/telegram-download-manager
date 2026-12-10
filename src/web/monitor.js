@@ -39,13 +39,17 @@
         box.dataset.key = rule.Key;
         const summary = element('div', undefined, 'destination-summary');
         const details = element('div', undefined, 'destination-details');
-        const selected = rule.Targets.map(id => session.destinations.find(d => d.ID === id)?.Name || id);
+        const targetIDs = rule.Targets || [];
+        const selected = targetIDs.map(id => session.destinations.find(d => d.ID === id)?.Name || id);
+        const selectedTypes = rule.MediaTypes ?? Object.keys(mediaTypes);
+        const enabled = selected.length > 0 && selectedTypes.length > 0;
         const sourceType = peerLabel(rule.Kind, rule.Broadcast);
         details.append(element('strong', rule.Title), element('span', [sourceType, selected.join('、')].filter(Boolean).join(' · '), 'muted'));
         if (rule.MediaTypes?.length) {
             details.append(element('span', rule.MediaTypes.map(kind => t(mediaTypes[kind])).join('、'), 'muted'));
         }
-        if (rule.DeleteAfter) details.append(element('span', t('下载后删除原消息'), 'muted'));
+        if (!enabled) details.append(element('span', t('不自动下载'), 'muted'));
+        if (enabled && rule.DeleteAfter) details.append(element('span', t('下载后删除原消息'), 'muted'));
         const actions = element('div', undefined, 'destination-actions');
         const editor = element('form', undefined, 'destination-editor');
         editor.id = 'monitor-editor-' + encodeURIComponent(rule.Key);
@@ -78,7 +82,7 @@
         box.append(summary);
         if (rule.Error) box.append(element('p', t(rule.Error), 'error'));
 
-        editor.append(element('strong', t('保存目录')));
+        editor.append(element('strong', t('下载目录')));
         const targets = element('div', undefined, 'monitor-targets');
         for (const dest of session.destinations) {
             const label = element('label');
@@ -86,14 +90,13 @@
             input.type = 'checkbox';
             input.name = 'target';
             input.value = dest.ID;
-            input.checked = rule.Targets.includes(dest.ID);
+            input.checked = targetIDs.includes(dest.ID);
             label.append(input, document.createTextNode(dest.Name));
             targets.append(label);
         }
         const types = element('fieldset', undefined, 'monitor-types');
         types.append(element('legend', t('下载类型')));
         const typeOptions = element('div', undefined, 'monitor-targets');
-        const selectedTypes = rule.MediaTypes || Object.keys(mediaTypes);
         for (const [kind, text] of Object.entries(mediaTypes)) {
             const label = element('label');
             const input = element('input');
@@ -118,13 +121,12 @@
         const save = element('button', t('保存'), 'primary');
         save.type = 'submit';
         saveActions.append(save);
-        editor.append(targets, types, cleanup, saveActions);
+        editor.append(targets, types, element('small', t('下载目录或下载类型留空时，此会话不自动下载。'), 'muted'),
+            cleanup, saveActions);
         box.append(editor);
         submit(editor, async data => {
             const selected = data.getAll('target');
-            if (!selected.length) throw new Error(t('请选择会话和至少一个保存目录'));
             const media = data.getAll('media-type');
-            if (!media.length) throw new Error(t('请选择至少一种下载类型'));
             await request('/manage/monitors', {
                 Key: rule.Key, Targets: selected, DeleteAfter: data.has('delete-after'), MediaTypes: media,
             }, 'PUT');

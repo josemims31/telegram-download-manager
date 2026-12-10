@@ -25,7 +25,7 @@ func normalizeMediaTypes(types []string) ([]string, bool) {
 			ordered = append(ordered, kind)
 		}
 	}
-	if len(ordered) != len(types) || len(ordered) == 0 {
+	if len(ordered) != len(types) {
 		return nil, false
 	}
 	if len(ordered) == len(monitorMediaTypes) {
@@ -35,14 +35,20 @@ func normalizeMediaTypes(types []string) ([]string, bool) {
 }
 
 func acceptsMediaType(types []string, kind string) bool {
-	return len(types) == 0 || slices.Contains(types, kind)
+	return types == nil || slices.Contains(types, kind)
 }
 
 type monitorOptions struct {
 	Peer        Peer
 	Targets     []string
 	DeleteAfter bool
-	MediaTypes  []string `json:",omitempty"`
+	// Older rules omitted MediaTypes to select all. An explicit empty
+	// array is kept on disk so it continues to select none after a reload.
+	MediaTypes []string
+}
+
+func (o monitorOptions) enabled() bool {
+	return len(o.Targets) > 0 && (o.MediaTypes == nil || len(o.MediaTypes) > 0)
 }
 
 type channelMonitor struct {
@@ -92,7 +98,7 @@ func (q *queue) monitors(ctx context.Context, owner int64) ([]channelMonitor, er
 	return result, rows.Err()
 }
 
-func (q *queue) putMonitor(ctx context.Context, m channelMonitor, expected string) (bool, error) {
+func (q *queue) putMonitor(ctx context.Context, m channelMonitor, expected string, resetCursor bool) (bool, error) {
 	options, err := json.Marshal(m.monitorOptions)
 	if err != nil {
 		return false, err
@@ -102,8 +108,11 @@ func (q *queue) putMonitor(ctx context.Context, m channelMonitor, expected strin
 		r, err = q.db.ExecContext(ctx, `INSERT INTO channel_monitors(owner,channel,revision,options,cursor) VALUES(?,?,?,?,?)
 			ON CONFLICT(owner,channel) DO NOTHING`, m.Owner, monitorStorageKey(m.Peer), m.Revision, string(options), m.Cursor)
 	} else {
-		r, err = q.db.ExecContext(ctx, `UPDATE channel_monitors SET revision=?,options=?,last_error=''
-			WHERE owner=? AND channel=? AND revision=?`, m.Revision, string(options), m.Owner, monitorStorageKey(m.Peer), expected)
+		r, err = q.db.ExecContext(ctx, `UPDATE channel_monitors SET revision=?,options=?,last_error='',
+			cursor=CASE WHEN ? THEN ? ELSE cursor END,offset=CASE WHEN ? THEN 0 ELSE offset END,
+			highest=CASE WHEN ? THEN 0 ELSE highest END
+			WHERE owner=? AND channel=? AND revision=?`, m.Revision, string(options), resetCursor, m.Cursor,
+			resetCursor, resetCursor, m.Owner, monitorStorageKey(m.Peer), expected)
 	}
 	if err != nil {
 		return false, err
@@ -180,6 +189,9 @@ func (w *worker) monitorLoop(ctx context.Context) {
 }
 
 func (w *worker) checkMonitor(ctx context.Context, rule channelMonitor) error {
+	if !rule.enabled() {
+		return nil
+	}
 	for _, id := range rule.Targets {
 		if _, ok := w.targets[id]; !ok {
 			return errors.New("所选下载目录不存在")
@@ -262,7 +274,7 @@ func (w *worker) cleanSourceMessage(ctx context.Context, owner int64) {
 	}
 	status := "自动删除已取消"
 	var ready int64
-	if err == nil && rule.DeleteAfter && rule.Revision == task.DeleteRule && task.Peer == rule.Peer &&
+	if err == nil && rule.enabled() && rule.DeleteAfter && rule.Revision == task.DeleteRule && task.Peer == rule.Peer &&
 		task.Post > 0 && w.savedToAllTargets(task) {
 		op, cancel := context.WithTimeout(ctx, 10*time.Second)
 		err = source.deleteSourceMessage(op, owner, task.Peer, task.Post)
@@ -372,8 +384,12 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.Key = strings.TrimSpace(input.Key)
-	if len(input.Key) > 256 || !d.targetsAllowed(input.Targets) {
-		problem(w, 400, errors.New("请选择会话和至少一个保存目录"))
+	if len(input.Key) > 256 {
+		problem(w, 400, errors.New("请选择会话或输入公开用户名或链接"))
+		return
+	}
+	if len(input.Targets) != 0 && !d.targetsAllowed(input.Targets) {
+		problem(w, 400, errors.New("请检查所选下载目录"))
 		return
 	}
 	var mediaTypes []string
@@ -381,7 +397,7 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 		var valid bool
 		mediaTypes, valid = normalizeMediaTypes(*input.MediaTypes)
 		if !valid {
-			problem(w, 400, errors.New("请选择至少一种下载类型"))
+			problem(w, 400, errors.New("请检查所选下载类型"))
 			return
 		}
 	}
@@ -420,12 +436,7 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 			problem(w, 400, errors.New("请选择可访问的会话"))
 			return
 		}
-		page, err := d.worker.source.history(ctx, Task{Owner: state.ID, Peer: peer, monitorCheck: true}, 1)
-		if err != nil {
-			problem(w, 400, err)
-			return
-		}
-		rule = channelMonitor{monitorOptions: monitorOptions{Peer: peer}, Owner: state.ID, Cursor: page.Highest}
+		rule = channelMonitor{monitorOptions: monitorOptions{Peer: peer, MediaTypes: []string{}}, Owner: state.ID}
 	} else if err != nil {
 		problem(w, 500, errors.New("读取自动下载设置失败"))
 		return
@@ -434,9 +445,22 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 		mediaTypes = rule.MediaTypes
 	}
 	if rule.Revision != "" && slices.Equal(rule.Targets, input.Targets) && rule.DeleteAfter == input.DeleteAfter &&
-		slices.Equal(rule.MediaTypes, mediaTypes) {
+		(rule.MediaTypes == nil) == (mediaTypes == nil) && slices.Equal(rule.MediaTypes, mediaTypes) {
 		respond(w, 200, map[string]bool{"ok": true})
 		return
+	}
+	wasEnabled := rule.enabled()
+	expected := rule.Revision
+	rule.Targets, rule.DeleteAfter, rule.Revision = input.Targets, input.DeleteAfter, newID()
+	rule.MediaTypes = mediaTypes
+	resetCursor := rule.enabled() && !wasEnabled
+	if resetCursor {
+		page, err := d.worker.source.history(ctx, Task{Owner: state.ID, Peer: peer, monitorCheck: true}, 1)
+		if err != nil {
+			problem(w, 400, err)
+			return
+		}
+		rule.Cursor = max(rule.Cursor, page.Highest)
 	}
 	d.worker.monitorMu.Lock()
 	defer d.worker.monitorMu.Unlock()
@@ -444,10 +468,7 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 		problem(w, 409, errLogin)
 		return
 	}
-	expected := rule.Revision
-	rule.Targets, rule.DeleteAfter, rule.Revision = input.Targets, input.DeleteAfter, newID()
-	rule.MediaTypes = mediaTypes
-	saved, err := q.putMonitor(ctx, rule, expected)
+	saved, err := q.putMonitor(ctx, rule, expected, resetCursor)
 	if err != nil {
 		problem(w, 500, errors.New("无法保存自动下载设置"))
 		return

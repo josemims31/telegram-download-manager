@@ -48,16 +48,14 @@
         stage.name = 'stage';
         stage.checked = !!item.StageBeforeSaving;
         staging.append(stage, document.createTextNode(t('使用本地硬盘缓存')));
-        const stageNote = element('small');
+        const stageNote = element('small', t('WebDAV 下载始终使用安装目录下的 tmp/ 缓存。'));
         const remote = element('div', undefined, 'fields');
         remote.append(username, password);
         function syncType() {
             remote.hidden = list.value === 'local';
             plain.hidden = list.value !== 'webdav';
             staging.hidden = list.value === 'webdav';
-            stageNote.textContent = t(list.value === 'webdav'
-                ? 'WebDAV 下载始终使用安装目录下的 tmp/ 缓存。'
-                : '缓存固定使用安装目录下的 tmp/。');
+            stageNote.hidden = list.value !== 'webdav';
             pathInput.placeholder = list.value === 'smb' ? '//nas/share/folder'
                 : list.value === 'webdav' ? 'https://dav.example.net/folder/' : '';
         }
@@ -88,7 +86,7 @@
         }
         const remove = button(t('移除此目录'), () => box.remove(), 'danger');
         remove.disabled = !!item.Protected;
-        if (remove.disabled) remove.title = t('默认保存目录不可移除');
+        if (remove.disabled) remove.title = t('默认下载目录不可移除');
         actions.append(edit, remove);
         summary.append(details, actions);
         box.append(summary, editor);

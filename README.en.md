@@ -8,9 +8,9 @@ Sign in to Telegram from the web dashboard and download message attachments your
 
 | Feature | Description |
 |---|---|
-| Download from links | Paste one Telegram message link per line and choose one or more destinations. Supports public messages, private messages your account can access, and messages in forum topics. |
+| Download from links | Paste one Telegram message link per line and choose one or more destinations. Your browser remembers your last submitted selection. Supports public messages, private messages your account can access, and messages in forum topics. |
 | Download message history | Pick a chat and filter by message count, date, or starting message ID. History progress is saved so you can resume after restarting. |
-| Automatic chat downloads | Under **Telegram account**, select a chat or add an accessible chat by its public username or link. Choose one or more destinations and select images, videos, audio, or other files. You can opt to delete each original message after saving to every destination. Deletion is off by default. |
+| Automatic chat downloads | Under **Telegram account**, select a chat or add an accessible chat by its public username or link. Choose destinations and select images, videos, audio, or other files. Leave either selection empty to turn off automatic downloads. Re-enabling the rule starts with new messages. You can opt to delete each original message after saving to every destination. Deletion is off by default. |
 | Download queue | See per-task download speed, total download speed, and a time-remaining countdown. Pause, retry, and remove tasks. Retries skip destinations that already succeeded. Failed and canceled downloads clean up incomplete temporary files. |
 | Download destinations | Save to multiple local, SMB, or WebDAV folders. Local and SMB destinations can opt in to local staging. WebDAV uploads start once the complete file has been staged locally. |
 | File manager | Browse the actual folders at each destination, including files you placed there yourself. View image thumbnails, select multiple files, download them in batches, and delete originals after confirmation. |
@@ -19,7 +19,7 @@ Completed downloads are kept indefinitely. Deleting a source message in Telegram
 
 ### Telegram access
 
-Sign in with your own API ID and hash. The service uses Telegram's documented MTProto user API to read history and download attachments. By default, up to five files download at once. Each file starts on one connection and scales up to four based on throughput. You can raise the per-file limit to eight under **Settings → Download**. Downloads from the same Telegram data center also follow server-configured concurrency limits. It waits when Telegram returns `FLOOD_WAIT` and skips content that Telegram marks as protected, view-once, or self-destructing. Telegram's terms apply to account activity.
+Sign in with your own API ID and hash. The service uses Telegram's documented MTProto user API to read history and download attachments. By default, up to five files download at once. Each file uses up to two connections and drops to one after repeated disconnects. Downloads from the same Telegram data center also follow server-configured concurrency limits. It waits when Telegram returns `FLOOD_WAIT` and skips content that Telegram marks as protected, view-once, or self-destructing. Telegram's terms apply to account activity.
 
 - [Get a Telegram API ID](https://core.telegram.org/api/obtaining_api_id)
 - [Telegram API terms](https://core.telegram.org/api/terms)

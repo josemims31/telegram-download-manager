@@ -16,7 +16,7 @@ import (
 )
 
 const downloadPartSize = 512 * 1024
-const maxDownloadConnections = 4
+const maxDownloadConnections = 2
 const slowDownloadPartAfter = 3 * time.Second
 const maxDownloadPartRetries = 7
 
@@ -68,8 +68,16 @@ func isDownloadDisconnect(err error) bool {
 		errors.Is(err, net.ErrClosed) || errors.As(err, &networkError)
 }
 
-func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLocationClass, size int64, threads int, out io.Writer, now func() time.Time, slowAfter time.Duration) error {
-	if size <= 0 {
+type downloadInterrupted struct {
+	offset int64
+	err    error
+}
+
+func (e *downloadInterrupted) Error() string { return e.err.Error() }
+func (e *downloadInterrupted) Unwrap() error { return e.err }
+
+func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLocationClass, size, offset int64, threads int, out io.Writer, now func() time.Time, slowAfter time.Duration) error {
+	if size <= offset {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -87,11 +95,12 @@ func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLo
 		retry bool
 	}
 	type part struct {
-		data          []byte
-		started       time.Time
-		cancel, retry context.CancelFunc
-		failures      int
-		hedged        bool
+		data           []byte
+		started        time.Time
+		cancel, retry  context.CancelFunc
+		failures       int
+		hedged         bool
+		lastDisconnect error
 	}
 	results := make(chan result, threads)
 	// Keep a second set of parts in reserve so a slow response does not idle
@@ -102,7 +111,7 @@ func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLo
 	ramp := downloadRamp{threads: 1, limit: threads, started: now()}
 	check := time.NewTicker(min(slowAfter/4, 250*time.Millisecond))
 	defer check.Stop()
-	var nextRequest, nextWrite int64
+	nextRequest, nextWrite := offset/downloadPartSize, offset/downloadPartSize
 	var inFlight, samples int
 	var typical time.Duration
 	var lastRetry time.Time
@@ -193,14 +202,18 @@ func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLo
 					return err
 				}
 				if !isDownloadDisconnect(result.err) {
-					if !result.retry || p.failures > maxDownloadPartRetries {
+					if !result.retry {
 						return result.err
+					}
+					if p.failures > maxDownloadPartRetries {
+						return &downloadInterrupted{offset: nextWrite * downloadPartSize, err: p.lastDisconnect}
 					}
 					continue
 				}
 				p.failures++
+				p.lastDisconnect = result.err
 				if p.failures > maxDownloadPartRetries && p.cancel == nil && p.retry == nil {
-					return result.err
+					return &downloadInterrupted{offset: nextWrite * downloadPartSize, err: result.err}
 				}
 				ramp.disconnected()
 				retryAt := time.Now().Add(250 * time.Millisecond << min(p.failures-1, 5))
