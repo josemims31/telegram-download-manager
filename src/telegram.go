@@ -250,6 +250,8 @@ type account struct {
 	flood           atomic.Int64
 	floodPath       string
 	downloadThreads int
+	apiID           int
+	sessionStore    *privateSession
 	// File limits and slots are populated while gate is held.
 	downloadLimits [2]int
 	downloadSlots  map[downloadClass]chan struct{}
@@ -321,7 +323,7 @@ func (a *account) transferSlots(ctx context.Context, c *gotd.Client, dc int, siz
 
 func newAccount(ctx context.Context, cfg Config) (*account, error) {
 	a := &account{known: map[string]Peer{}, gate: make(chan struct{}, 1), floodPath: filepath.Join(cfg.StateDir, "telegram.wait"),
-		downloadThreads: cfg.DownloadThreads}
+		downloadThreads: cfg.DownloadThreads, apiID: int(cfg.Telegram.APIID)}
 	if cfg.Telegram.APIID == 0 {
 		a.profile.Step = "config"
 		return a, nil
@@ -330,6 +332,7 @@ func newAccount(ctx context.Context, cfg Config) (*account, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.sessionStore = s
 	if raw, err := os.ReadFile(a.floodPath); err == nil {
 		deadline, _ := strconv.ParseInt(string(raw), 10, 64)
 		a.flood.Store(deadline)
@@ -932,7 +935,8 @@ func (a *account) media(ctx context.Context, owner int64, p Peer, id int) (Media
 		if a.downloadThreads > 1 && data.Size > downloadPartSize {
 			threads = min(a.downloadThreads, int((data.Size-1)/downloadPartSize+1))
 		}
-		session, err := openDownloadDC(ctx, c, dc, int64(threads), mediaDCConnectTimeout)
+		client := mediaDownloadClient{Client: c, account: a, lifetime: ctx, config: c.Config()}
+		session, err := openDownloadDC(ctx, client, dc, int64(threads), mediaDCConnectTimeout)
 		if err != nil {
 			return err
 		}
