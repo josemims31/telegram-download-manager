@@ -52,14 +52,14 @@ func localWriteProblem(path string, network bool, err error) directoryProblem {
 	canShowCommands := runtime.GOOS == "linux" && !strings.ContainsFunc(path, unicode.IsControl)
 	switch {
 	case errors.Is(err, syscall.EROFS):
-		result.Error = "下载服务看到的目录是只读的"
-		result.Hint = "请确认磁盘或网络挂载可写。如果是 systemd 限制，请运行编辑命令，添加以下配置，再重启服务。"
+		result.Error = "这个目录对本软件是只读的"
+		result.Hint = "请确认磁盘或网络挂载可写。"
 		if canShowCommands {
+			result.Hint = "如果磁盘或网络挂载本身可写，请编辑 /etc/systemd/system/tdm.service.d/override.conf 文件\n在 [Service] 下添加下面的 ReadWritePaths 一行。文件不存在时，请创建目录和文件，并写入下面两行。保存后执行下方命令重启软件。"
 			unitPath := strconv.Quote("-" + strings.ReplaceAll(path, "%", "%%"))
 			result.Commands = []string{
-				"sudo systemctl edit tdm",
 				"[Service]\nReadWritePaths=" + unitPath,
-				"sudo systemctl restart tdm",
+				"sudo systemctl daemon-reload && sudo systemctl restart tdm",
 			}
 		}
 	case errors.Is(err, os.ErrPermission):

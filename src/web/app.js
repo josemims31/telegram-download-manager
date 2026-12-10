@@ -71,7 +71,7 @@ function renderNotice(node, message, error, problem) {
     node.classList.toggle('error', error);
     if (!problem) return;
     if (problem.path) node.append(element('div', problem.path, 'notice-path'));
-    if (problem.hint) node.append(element('div', t(problem.hint)));
+    if (problem.hint) node.append(element('div', t(problem.hint), 'notice-hint'));
     if (problem.detail) node.append(element('div', problem.detail));
     for (const command of problem.commands || []) node.append(element('pre', command));
 }

@@ -103,12 +103,15 @@ func TestLocalStorageRootRejectsSymlinkComponents(t *testing.T) {
 
 func TestReadOnlyLocalDestinationSuggestsServiceOverride(t *testing.T) {
 	result := localWriteProblem("/mnt/it's 50%", false, syscall.EROFS)
-	if result.Error != "下载服务看到的目录是只读的" {
+	if result.Error != "这个目录对本软件是只读的" {
 		t.Fatal(result)
 	}
 	if runtime.GOOS == "linux" {
-		if len(result.Commands) != 3 || result.Commands[0] != "sudo systemctl edit tdm" || !strings.Contains(result.Commands[1], `ReadWritePaths="-/mnt/it's 50%%"`) {
-			t.Fatalf("unexpected systemd configuration: %v", result.Commands)
+		if !strings.Contains(result.Hint, "/etc/systemd/system/tdm.service.d/override.conf 文件\n在 [Service]") ||
+			len(result.Commands) != 2 ||
+			result.Commands[0] != "[Service]\n"+`ReadWritePaths="-/mnt/it's 50%%"` ||
+			result.Commands[1] != "sudo systemctl daemon-reload && sudo systemctl restart tdm" {
+			t.Fatalf("unexpected systemd guidance: %+v", result)
 		}
 		fixture := os.Getenv("TDM_TEST_READONLY_DIR")
 		if fixture != "" {
