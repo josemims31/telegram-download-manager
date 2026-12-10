@@ -139,6 +139,43 @@ func TestConfigTelegramAPIID(t *testing.T) {
 	}
 }
 
+func TestLauncherConfigLeavesNewFieldsToApp(t *testing.T) {
+	root := t.TempDir()
+	filename := filepath.Join(root, "config.json")
+	base := `{"webPassword":"long-fixture-password","stateDir":"custom/state","telegram":{"apiID":"0"},` +
+		`"destinations":[{"id":"local","name":"Downloads","type":"local","path":"downloads"}],`
+	const publicKey = "dqBBeCTFk4hiH8kUYc/Bgfm609x0JGJmiils4NvmTpA="
+	for _, test := range []struct {
+		name, tail string
+		wantStrict bool
+	}{
+		{name: "existing config", tail: `"updates":{"publicKey":"` + publicKey + `"}}`, wantStrict: true},
+		{name: "new top-level field", tail: `"updates":{"publicKey":"` + publicKey + `"},"futureSetting":true}`},
+		{name: "new update field", tail: `"updates":{"publicKey":"` + publicKey + `","futureSetting":true}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := os.WriteFile(filename, []byte(base+test.tail), 0600); err != nil {
+				t.Fatal(err)
+			}
+			launch, err := loadLauncherConfig(filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if launch.StateDir != filepath.Join(root, "custom", "state") || launch.Updates.PublicKey != publicKey {
+				t.Fatalf("unexpected launcher configuration: %+v", launch)
+			}
+			app, err := loadConfig(filename, false)
+			if test.wantStrict {
+				if err != nil || app.StateDir != launch.StateDir || app.Updates.PublicKey != launch.Updates.PublicKey {
+					t.Fatalf("application and launcher config disagree: %+v (%v)", app, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), `unknown field "futureSetting"`) {
+				t.Fatalf("expected unknown field error from application, got %v", err)
+			}
+		})
+	}
+}
+
 func TestTelegramPasswordHint(t *testing.T) {
 	for _, test := range []struct {
 		name, hint string

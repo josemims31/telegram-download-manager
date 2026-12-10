@@ -147,6 +147,8 @@ Signed builds are available for Linux x86-64 and ARM64. The installer and web up
 
 After adding the signing public key, run `sudo systemctl restart tdm` to load it. Then select and save **Check and install daily** in the dashboard. You can also select **Check now** and install the version it finds. Installation verifies the signature, version, architecture, size, and hash before restarting the service. If the new version fails its startup checks, the service rolls back.
 
+If you originally installed v0.1.15 or earlier with the installer, run the [installation command](#one-command-installation) once to refresh the launcher. You can then continue updating from the dashboard. Rerunning the installer preserves your configuration, sign-in sessions, and downloads.
+
 ## Uninstall
 
 ```sh

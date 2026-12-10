@@ -84,30 +84,73 @@ type UpdateConfig struct {
 var shortID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
 var repoID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,38}/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$`)
 
-func loadConfig(filename string, demo bool) (Config, error) {
-	var cfg Config
+func readConfig(filename string, dest any, strict bool) error {
 	f, err := os.Open(filename)
 	if err != nil {
-		return cfg, err
+		return err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return cfg, err
+		return err
 	}
 	if !info.Mode().IsRegular() || info.Size() > 64<<10 {
-		return cfg, errors.New("配置文件必须是普通 JSON 文件，大小不能超过 64 KiB")
+		return errors.New("配置文件必须是普通 JSON 文件，大小不能超过 64 KiB")
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-		return cfg, errors.New("配置含密码，请将其权限设为 0600")
+		return errors.New("配置含密码，请将其权限设为 0600")
 	}
 	reader := json.NewDecoder(io.LimitReader(f, 64<<10))
-	reader.DisallowUnknownFields()
-	if err := reader.Decode(&cfg); err != nil {
-		return cfg, fmt.Errorf("配置解析失败：%w", err)
+	if strict {
+		reader.DisallowUnknownFields()
+	}
+	if err := reader.Decode(dest); err != nil {
+		return fmt.Errorf("配置解析失败：%w", err)
 	}
 	if reader.Decode(new(any)) != io.EOF {
-		return cfg, errors.New("配置只能包含一个 JSON 对象")
+		return errors.New("配置只能包含一个 JSON 对象")
+	}
+	return nil
+}
+
+func resolveConfigPath(base, name string) string {
+	if filepath.IsAbs(name) {
+		return filepath.Clean(name)
+	}
+	return filepath.Join(base, name)
+}
+
+func resolveStateDir(base, name string) string {
+	if name == "" {
+		name = "state"
+	}
+	return resolveConfigPath(base, name)
+}
+
+// The launcher uses only these fields to locate and verify signed releases.
+// The selected application validates the rest with its own config schema.
+func loadLauncherConfig(filename string) (Config, error) {
+	var launch struct {
+		StateDir string
+		Updates  struct{ PublicKey string }
+	}
+	if err := readConfig(filename, &launch, false); err != nil {
+		return Config{}, err
+	}
+	base, err := filepath.Abs(filepath.Dir(filename))
+	if err != nil {
+		return Config{}, err
+	}
+	return Config{
+		StateDir: resolveStateDir(base, launch.StateDir),
+		Updates:  UpdateConfig{PublicKey: launch.Updates.PublicKey},
+	}, nil
+}
+
+func loadConfig(filename string, demo bool) (Config, error) {
+	var cfg Config
+	if err := readConfig(filename, &cfg, true); err != nil {
+		return cfg, err
 	}
 	if cfg.Listen == "" {
 		cfg.Listen = "0.0.0.0:10007"
@@ -126,18 +169,9 @@ func loadConfig(filename string, demo bool) (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
-	resolve := func(name string) string {
-		if filepath.IsAbs(name) {
-			return filepath.Clean(name)
-		}
-		return filepath.Join(base, name)
-	}
-	if cfg.StateDir == "" {
-		cfg.StateDir = "state"
-	}
-	cfg.StateDir = resolve(cfg.StateDir)
+	cfg.StateDir = resolveStateDir(base, cfg.StateDir)
 	for i, name := range cfg.LocalRoots {
-		cfg.LocalRoots[i] = resolve(name)
+		cfg.LocalRoots[i] = resolveConfigPath(base, name)
 	}
 	project := base
 	if filepath.Base(base) == "config" {
@@ -149,7 +183,7 @@ func loadConfig(filename string, demo bool) (Config, error) {
 	for i := range cfg.Destinations {
 		d := &cfg.Destinations[i]
 		if d.Type == "local" && d.Path != "" {
-			d.Path = resolve(d.Path)
+			d.Path = resolveConfigPath(base, d.Path)
 			if d.Path == defaultPath {
 				configuredDefaultID = d.ID
 			}

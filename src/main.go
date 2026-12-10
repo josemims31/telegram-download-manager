@@ -47,6 +47,18 @@ func run(args []string) int {
 		log.Print(err)
 		return 2
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if runtime.GOOS == "linux" && !*child && !*demo {
+		launch, err := loadLauncherConfig(configPath)
+		if err != nil {
+			log.Print(err)
+			return 2
+		}
+		if validUpdateKey(launch.Updates.PublicKey) {
+			return supervise(ctx, launch, configPath)
+		}
+	}
 	cfg, err := loadConfig(configPath, *demo)
 	if err != nil {
 		log.Print(err)
@@ -63,11 +75,6 @@ func run(args []string) int {
 			log.Print("演示模式请使用独立配置，保留 Telegram 和 GitHub 配置为空")
 			return 2
 		}
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if runtime.GOOS == "linux" && !*child && !*demo && validUpdateKey(cfg.Updates.PublicKey) {
-		return supervise(ctx, cfg, configPath)
 	}
 	sessions := &sessionStore{sessions: map[string]webSession{}}
 	for {
