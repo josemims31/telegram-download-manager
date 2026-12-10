@@ -897,7 +897,7 @@ func (a *account) media(ctx context.Context, owner int64, p Peer, id int) (Media
 		defer session.Close()
 		api := tg.NewClient(gotd.MiddlewareFunc(a.guard).Handle(session))
 		if threads > 1 {
-			return streamDownloadParts(ctx, api, loc, data.Size, threads, w, time.Now)
+			return streamDownloadParts(ctx, api, loc, data.Size, threads, w, time.Now, slowDownloadPartAfter)
 		}
 		_, err = c.Downloader().WithAllowCDN(false).Download(api, loc).Stream(ctx, w)
 		return err

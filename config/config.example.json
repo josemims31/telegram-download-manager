@@ -4,7 +4,7 @@
   "secureCookies": false,
   "trustedProxies": ["127.0.0.1/32"],
   "stateDir": "../data/state",
-  "downloadThreads": 8,
+  "downloadThreads": 4,
   "concurrentDownloads": 5,
   "telegram": {
     "apiID": "0",

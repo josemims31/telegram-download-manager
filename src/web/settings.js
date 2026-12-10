@@ -131,7 +131,7 @@
         for (const field of $('settings-telegram').querySelectorAll('input')) field.disabled = saved.demo;
         $('destination-settings-list').replaceChildren();
         for (const item of saved.destinations) addRow(item);
-        $('download-threads').value = saved.downloadThreads || 8;
+        $('download-threads').value = saved.downloadThreads || 4;
         $('concurrent-downloads').value = saved.concurrentDownloads || 5;
         baseline = readSettings();
         if (first) {

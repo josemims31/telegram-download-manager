@@ -19,7 +19,7 @@
 
 ### Telegram 接口
 
-使用自己的 API ID 和 API Hash，通过 Telegram 公开的 MTProto 用户接口登录、读历史和下载。默认最多同时下载 5 个文件。每个文件从 1 路开始，根据实际传输速度逐级增加到最多 8 路。可在「设置 → 下载」调整上限，同一 Telegram 数据中心的文件并发也受服务器配置限制。收到 `FLOOD_WAIT` 会记录等待时间，过期后再继续。跳过 Telegram 标记为禁止转发、阅后即焚或自毁的内容。不加入频道、不标记已读、不下载外部链接，也不绕过访问限制。Telegram 仍会根据其规则判断账号使用行为。
+使用自己的 API ID 和 API Hash，通过 Telegram 公开的 MTProto 用户接口登录、读历史和下载。默认最多同时下载 5 个文件。每个文件从 1 路开始，根据实际传输速度增加到默认最多 4 路，可在「设置 → 下载」调到最多 8 路。同一 Telegram 数据中心的文件并发也受服务器配置限制。收到 `FLOOD_WAIT` 会记录等待时间，过期后再继续。跳过 Telegram 标记为禁止转发、阅后即焚或自毁的内容。不加入频道、不标记已读、不下载外部链接，也不绕过访问限制。Telegram 仍会根据其规则判断账号使用行为。
 
 - [获取 Telegram API ID](https://core.telegram.org/api/obtaining_api_id)
 - [Telegram API 使用条款](https://core.telegram.org/api/terms)
@@ -88,7 +88,7 @@ sudo -u telegram-download-manager ./tdm serve
 | `listen` | 默认 `0.0.0.0:10007`，可修改监听地址和端口。在 HTTPS 反代后运行时，可设为 `127.0.0.1:10007`，并启用 `secureCookies: true`、保留原始 Host。 |
 | `telegram` | `apiID` 可写为 `"12345678"` 或 `12345678`，`apiHash` 使用字符串。也可启动后进入「设置 → Telegram API」填写，然后在「Telegram 账号」登录。 |
 | `destinations` | 在配置文件初始化，也可在「设置 → 保存目录」添加、编辑或选择本机已有目录。添加任务时可勾选多个。已入队后请保持目标 ID 和路径一致。 |
-| `downloadThreads` | 单文件下载线程上限，可设为 1、2、4 或 8。未配置时默认 8，可在「设置 → 下载」修改。 |
+| `downloadThreads` | 单文件下载线程上限，可设为 1、2、4 或 8。未配置时默认 4，可在「设置 → 下载」修改。 |
 | `concurrentDownloads` | 同时下载文件数上限，支持 1 至 5，默认 5，可在「设置 → 下载」修改。 |
 | `allowedClients` | 可选的客户端 CIDR 网段。配置后只允许这些网段访问后台。 |
 

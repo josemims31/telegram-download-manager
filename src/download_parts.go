@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 )
 
 const downloadPartSize = 512 * 1024
+const slowDownloadPartAfter = 3 * time.Second
 
 type downloadRamp struct {
 	threads, limit int
@@ -35,7 +37,7 @@ func (r *downloadRamp) observe(now time.Time, n int64) {
 	r.bytes, r.rate, r.started = 0, rate, now
 }
 
-func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLocationClass, size int64, threads int, out io.Writer, now func() time.Time) error {
+func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLocationClass, size int64, threads int, out io.Writer, now func() time.Time, slowAfter time.Duration) error {
 	if size <= 0 {
 		return nil
 	}
@@ -50,56 +52,126 @@ func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLo
 		index int64
 		data  []byte
 		err   error
+		took  time.Duration
+		retry bool
+	}
+	type part struct {
+		data          []byte
+		started       time.Time
+		cancel, retry context.CancelFunc
 	}
 	results := make(chan result, threads)
 	// Keep a second set of parts in reserve so a slow response does not idle
 	// the other connections. The window still bounds memory and read-ahead.
 	window := int64(2 * threads)
-	parts := make([][]byte, window)
+	parts := make([]part, window)
 	total := (size-1)/downloadPartSize + 1
 	ramp := downloadRamp{threads: 1, limit: threads, started: now()}
+	check := time.NewTicker(min(slowAfter/4, 250*time.Millisecond))
+	defer check.Stop()
 	var nextRequest, nextWrite int64
-	var inFlight int
-	for nextWrite < total {
+	var inFlight, samples int
+	var typical time.Duration
+	var lastRetry time.Time
+	var retryInFlight bool
+
+	start := func(index int64, retry bool) {
+		op, stop := context.WithCancel(ctx)
+		p := &parts[index%window]
+		began := time.Now()
+		if retry {
+			p.retry = stop
+			retryInFlight, lastRetry = true, began
+		} else {
+			p.cancel, p.started = stop, began
+		}
+		inFlight++
+		requests.Go(func() {
+			defer stop()
+			data, err := fetchDownloadPart(op, api, loc, size, index*downloadPartSize)
+			select {
+			case results <- result{index: index, data: data, err: err, took: time.Since(began), retry: retry}:
+			case <-ctx.Done():
+			}
+		})
+	}
+
+	for nextWrite < total || inFlight > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		for inFlight < ramp.threads && nextRequest < total && nextRequest-nextWrite < window {
-			index := nextRequest
+			start(nextRequest, false)
 			nextRequest++
-			inFlight++
-			requests.Go(func() {
-				data, err := fetchDownloadPart(ctx, api, loc, size, index*downloadPartSize)
-				select {
-				case results <- result{index: index, data: data, err: err}:
-				case <-ctx.Done():
-				}
-			})
 		}
 
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-check.C:
+			if nextWrite == total || inFlight >= ramp.threads || retryInFlight || samples < 2 || len(results) != 0 {
+				continue
+			}
+			head := &parts[nextWrite%window]
+			if head.retry == nil && time.Since(head.started) >= max(slowAfter, 3*typical) &&
+				time.Since(lastRetry) >= slowAfter {
+				// The first request is still using its connection. The pool
+				// takes a different connection for this request within the cap.
+				start(nextWrite, true)
+			}
+			continue
 		case result := <-results:
 			inFlight--
+			if result.retry {
+				retryInFlight = false
+			}
+			p := &parts[result.index%window]
+			redundant := result.index < nextWrite || p.data != nil
 			if result.err != nil {
+				// RPC errors, including account-wide rate limits, still stop
+				// the download even if they came from the redundant request.
+				var flood floodError
+				_, rpcError := tgerr.As(result.err)
+				if (result.retry || redundant) && !rpcError && !errors.As(result.err, &flood) {
+					continue
+				}
 				return result.err
 			}
-			parts[result.index%window] = result.data
+			if redundant {
+				continue
+			}
+			p.data = result.data
+			if result.retry {
+				p.cancel()
+			} else if p.retry != nil {
+				p.retry()
+			}
+			if len(result.data) == downloadPartSize {
+				if samples == 0 {
+					typical = result.took
+				} else {
+					typical += (result.took - typical) / 4
+				}
+				samples++
+			}
 			ramp.observe(now(), int64(len(result.data)))
 		}
-		for part := parts[nextWrite%window]; part != nil; part = parts[nextWrite%window] {
+		for nextWrite < total {
+			p := &parts[nextWrite%window]
+			if p.data == nil {
+				break
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			n, err := out.Write(part)
+			n, err := out.Write(p.data)
 			if err != nil {
 				return err
 			}
-			if n != len(part) {
+			if n != len(p.data) {
 				return io.ErrShortWrite
 			}
-			parts[nextWrite%window] = nil
+			*p = part{}
 			nextWrite++
 		}
 	}

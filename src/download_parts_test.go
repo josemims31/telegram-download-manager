@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gotd/td/bin"
 	gotd "github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 )
 
 func TestParallelDownloadWritesOrderedParts(t *testing.T) {
@@ -42,7 +46,7 @@ func TestParallelDownloadWritesOrderedParts(t *testing.T) {
 	var out bytes.Buffer
 	now := time.Time{}
 	clock := func() time.Time { now = now.Add(time.Second); return now }
-	if err := streamDownloadParts(ctx, api, loc, int64(len(file)), 2, &out, clock); err != nil {
+	if err := streamDownloadParts(ctx, api, loc, int64(len(file)), 2, &out, clock, slowDownloadPartAfter); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(file, out.Bytes()) {
@@ -56,7 +60,7 @@ func TestParallelDownloadRejectsShortChunkBeforeWritingBatch(t *testing.T) {
 		return nil
 	}))
 	var out bytes.Buffer
-	if err := streamDownloadParts(context.Background(), api, &tg.InputDocumentFileLocation{ID: 1}, 2*downloadPartSize, 2, &out, time.Now); err == nil || out.Len() != 0 {
+	if err := streamDownloadParts(context.Background(), api, &tg.InputDocumentFileLocation{ID: 1}, 2*downloadPartSize, 2, &out, time.Now, slowDownloadPartAfter); err == nil || out.Len() != 0 {
 		t.Fatal("invalid batch was accepted", err, out.Len())
 	}
 }
@@ -87,7 +91,7 @@ func TestParallelDownloadReusesSlotsWhileWaitingForEarlierPart(t *testing.T) {
 	var out bytes.Buffer
 	now := time.Time{}
 	clock := func() time.Time { now = now.Add(time.Second); return now }
-	if err := streamDownloadParts(ctx, api, &tg.InputDocumentFileLocation{ID: 1}, (lastPart+1)*downloadPartSize, 2, &out, clock); err != nil {
+	if err := streamDownloadParts(ctx, api, &tg.InputDocumentFileLocation{ID: 1}, (lastPart+1)*downloadPartSize, 2, &out, clock, slowDownloadPartAfter); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i <= lastPart; i++ {
@@ -95,6 +99,103 @@ func TestParallelDownloadReusesSlotsWhileWaitingForEarlierPart(t *testing.T) {
 		if !bytes.Equal(part, bytes.Repeat([]byte{byte(i)}, downloadPartSize)) {
 			t.Fatalf("part %d landed out of order", i)
 		}
+	}
+}
+
+func TestParallelDownloadSlowPartHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		threads     int
+		retryError  error
+		originalWin bool
+	}{
+		{name: "default limit", threads: 4},
+		{name: "maximum limit", threads: 8},
+		{name: "original wins", threads: 4, originalWin: true},
+		{name: "retry transport failure", threads: 4, retryError: io.ErrUnexpectedEOF, originalWin: true},
+		{name: "Telegram rate limit", threads: 8, retryError: tgerr.New(420, "FLOOD_WAIT_19")},
+		{name: "Telegram premium rate limit", threads: 4, retryError: tgerr.New(420, "FLOOD_PREMIUM_WAIT_19")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			size := int64(2*tc.threads+3)*downloadPartSize + 3
+			loc := &tg.InputDocumentFileLocation{ID: 1}
+			retryStarted := make(chan struct{})
+			var inFlight, attempts, calls atomic.Int32
+			var canceled atomic.Bool
+			acct := account{floodPath: filepath.Join(t.TempDir(), "telegram.wait")}
+			api := tg.NewClient(acct.guard(gotd.InvokeFunc(func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+				calls.Add(1)
+				active := inFlight.Add(1)
+				defer inFlight.Add(-1)
+				if active > int32(tc.threads) {
+					t.Errorf("exceeded connection limit: %d", active)
+				}
+				req := input.(*tg.UploadGetFileRequest)
+				if req.Offset == downloadPartSize {
+					switch attempts.Add(1) {
+					case 1:
+						if tc.originalWin {
+							select {
+							case <-retryStarted:
+							case <-ctx.Done():
+								return ctx.Err()
+							}
+						} else {
+							<-ctx.Done()
+							canceled.Store(true)
+							return ctx.Err()
+						}
+					case 2:
+						if active < 2 || canceled.Load() {
+							t.Error("retry did not use a spare connection while the original was active")
+						}
+						close(retryStarted)
+						if tc.retryError != nil {
+							return tc.retryError
+						}
+						if tc.originalWin {
+							<-ctx.Done()
+							canceled.Store(true)
+							return ctx.Err()
+						}
+					default:
+						return errors.New("more than one retry for the same part")
+					}
+				}
+				n := min(int64(downloadPartSize), size-req.Offset)
+				output.(*tg.UploadFileBox).File = &tg.UploadFile{Bytes: bytes.Repeat([]byte{byte(req.Offset/downloadPartSize + 1)}, int(n))}
+				return nil
+			})))
+
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			var out bytes.Buffer
+			now := time.Time{}
+			clock := func() time.Time { now = now.Add(time.Second); return now }
+			err := streamDownloadParts(ctx, api, loc, size, tc.threads, &out, clock, 40*time.Millisecond)
+			if attempts.Load() != 2 || inFlight.Load() != 0 {
+				t.Fatalf("expected one handoff and cleanup, attempts %d, active %d: %v", attempts.Load(), inFlight.Load(), err)
+			}
+			if _, limited := tgerr.AsFloodWait(tc.retryError); limited {
+				var flood floodError
+				if !errors.As(err, &flood) || flood.Until != acct.flood.Load() || !canceled.Load() {
+					t.Fatalf("rate limit did not stop and cancel the transfer: %v", err)
+				}
+				before := calls.Load()
+				if _, err := api.UploadGetFile(ctx, &tg.UploadGetFileRequest{Location: loc}); !errors.As(err, &flood) || calls.Load() != before {
+					t.Fatalf("sent another request during Telegram's wait: %v", err)
+				}
+				return
+			}
+			if err != nil || int64(out.Len()) != size || (tc.retryError == nil && !canceled.Load()) {
+				t.Fatalf("incorrect download result: %d bytes, cancellation %v, error %v", out.Len(), canceled.Load(), err)
+			}
+			for i, value := range out.Bytes() {
+				if value != byte(i/downloadPartSize+1) {
+					t.Fatalf("wrong byte at offset %d", i)
+				}
+			}
+		})
 	}
 }
 

@@ -16,7 +16,7 @@ import (
 	"strings"
 )
 
-const defaultDownloadThreads = 8
+const defaultDownloadThreads = 4
 const maxConcurrentDownloads = 5
 
 type Config struct {
