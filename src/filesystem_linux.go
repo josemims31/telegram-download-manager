@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -72,4 +73,21 @@ func networkVolume(root *os.Root) bool {
 	default:
 		return false
 	}
+}
+
+func nfsWriteGroup(name string) (bool, string) {
+	var fs unix.Statfs_t
+	if err := unix.Statfs(name, &fs); err != nil || fs.Type != unix.NFS_SUPER_MAGIC {
+		return false, ""
+	}
+	var dir unix.Stat_t
+	if err := unix.Stat(name, &dir); err != nil || dir.Mode&0070 != 0070 || dir.Gid == 0 ||
+		int(dir.Uid) == os.Geteuid() || int(dir.Gid) == os.Getegid() {
+		return true, ""
+	}
+	groups, err := os.Getgroups()
+	if err != nil || slices.Contains(groups, int(dir.Gid)) {
+		return true, ""
+	}
+	return true, strconv.FormatUint(uint64(dir.Gid), 10)
 }

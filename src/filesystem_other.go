@@ -14,6 +14,8 @@ func linkStaged(localVolume, string, localVolume, string) error {
 
 func networkVolume(*os.Root) bool { return false }
 
+func nfsWriteGroup(string) (bool, string) { return false, "" }
+
 // Open an already resolved path without allowing a replaced path component
 // to redirect the destination. Keep each parent anchored while opening its child.
 func openLocalRoot(name string) (*os.Root, error) {

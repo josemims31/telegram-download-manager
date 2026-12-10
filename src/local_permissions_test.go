@@ -133,3 +133,20 @@ func TestLocalPermissionCommandQuotesPath(t *testing.T) {
 		t.Fatalf("unquoted path: %v", p.Commands)
 	}
 }
+
+func TestNFSWriteProblem(t *testing.T) {
+	problem := nfsWriteProblem(directoryProblem{Path: "/mnt/o13"}, "65534")
+	if !strings.HasSuffix(problem.Detail, " / GID 65534") || len(problem.Commands) != 1 ||
+		!strings.Contains(problem.Commands[0], `test "$tdm_gid" = 65534`) ||
+		!strings.Contains(problem.Commands[0], `"SupplementaryGroups=$tdm_gid"`) {
+		t.Fatalf("missing local NFS group guidance: %+v", problem)
+	}
+	if problem := nfsWriteProblem(directoryProblem{Path: "/mnt/o13"}, ""); len(problem.Commands) != 0 {
+		t.Fatalf("suggested a group without write access: %+v", problem)
+	}
+	if path := os.Getenv("TDM_TEST_NFS_PATH"); path != "" {
+		if problem := localWriteProblem(path, false, os.ErrPermission); problem.Error != "下载服务无法写入这个 NFS 目录" {
+			t.Fatalf("failed to detect the NFS mount: %+v", problem)
+		}
+	}
+}

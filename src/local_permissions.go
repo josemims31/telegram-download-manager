@@ -56,18 +56,17 @@ func localWriteProblem(path string, network bool, err error) directoryProblem {
 		result.Path = ""
 		result.Hint = "请确认磁盘或网络挂载可写。"
 		if canShowCommands {
-			const overrideDir = "/etc/systemd/system/tdm.service.d"
 			result.Error += "，请在ssh执行以下命令授权"
 			result.Hint = ""
 			setting := "ReadWritePaths=" + strconv.Quote("-"+strings.ReplaceAll(path, "%", "%%"))
-			result.Commands = []string{"mkdir -p " + overrideDir +
-				" && { echo && echo '[Service]' && printf '%s\\n' " + shellQuote(setting) +
-				"; } >> " + overrideDir + "/override.conf && systemctl daemon-reload && systemctl restart tdm"}
+			result.Commands = []string{tdmOverrideCommand(shellQuote(setting))}
 		}
 	case errors.Is(err, os.ErrPermission):
 		result.Error = "下载服务没有该目录的写入或访问权限"
 		result.Hint = "请给下载服务账号授予该目录的读写和进入权限，父目录也需要允许该账号进入。"
-		if network {
+		if nfs, gid := nfsWriteGroup(path); nfs {
+			return nfsWriteProblem(result, gid)
+		} else if network {
 			result.Hint = "请在共享服务器上给下载服务的数字 UID 或映射账号授予读写权限。"
 			result.Detail = "UID " + strconv.Itoa(os.Geteuid())
 		} else if canShowCommands {
@@ -81,6 +80,26 @@ func localWriteProblem(path string, network bool, err error) directoryProblem {
 		result.Detail = err.Error()
 	}
 	return result
+}
+
+func nfsWriteProblem(result directoryProblem, gid string) directoryProblem {
+	result.Error = "下载服务无法写入这个 NFS 目录"
+	result.Detail = "UID " + strconv.Itoa(os.Geteuid())
+	result.Hint = "请确认 NFS 共享允许此服务账号或其所属组写入。没有可写身份时，请联系共享管理员。"
+	if gid != "" {
+		result.Detail += " / GID " + gid
+		result.Hint = "目录的所属组已有写权限。若共享按 UID/GID 授权且管理员允许使用此组，请在本机以 root 执行命令并输入显示的 GID。"
+		result.Commands = []string{"printf 'Authorized NFS group ID: ' && read -r tdm_gid && " +
+			`test "$tdm_gid" = ` + gid + " && " + tdmOverrideCommand(`"SupplementaryGroups=$tdm_gid"`)}
+	}
+	return result
+}
+
+func tdmOverrideCommand(quotedSetting string) string {
+	const overrideDir = "/etc/systemd/system/tdm.service.d"
+	return "mkdir -p " + overrideDir +
+		" && { echo && echo '[Service]' && printf '%s\\n' " + quotedSetting +
+		"; } >> " + overrideDir + "/override.conf && systemctl daemon-reload && systemctl restart tdm"
 }
 
 func shellQuote(value string) string {
