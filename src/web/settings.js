@@ -1,9 +1,6 @@
 (() => {
     'use strict';
     let settings;
-    let pickerField;
-    let pickerPath = '';
-    let pickerStack = [];
 
     function createField(labelText, name, value, type = 'text') {
         const label = element('label', t(labelText));
@@ -31,14 +28,8 @@
             .map(([value, label]) => new Option(t(label), value)));
         list.value = item.Type || 'local';
         type.append(list);
-        const path = createField('路径', 'path', item.Path);
+        const path = createField('保存路径', 'path', item.Path);
         const pathInput = path.querySelector('input');
-        const pick = button(t('选择本地目录'), () => {
-            pickerField = pathInput;
-            pickerStack = [];
-            $('local-path-picker').showModal();
-            void paintFolders('');
-        });
         const username = createField('账号', 'username', item.Username);
         const password = createField('密码', 'password', '', 'password');
         if (item.HasPassword) password.querySelector('input').placeholder = t('已设置，留空则保留');
@@ -53,25 +44,24 @@
         stage.type = 'checkbox';
         stage.name = 'stage';
         stage.checked = !!item.StageBeforeSaving;
-        staging.append(stage, document.createTextNode(t('先暂存到本地')));
-        const stageNote = element('p', t('WebDAV 下载会先暂存到本地。'), 'muted');
+        staging.append(stage, document.createTextNode(t('使用本地硬盘缓存')));
+        const stageNote = element('small');
         const remote = element('div', undefined, 'fields');
         remote.append(username, password);
         function syncType() {
             remote.hidden = list.value === 'local';
             plain.hidden = list.value !== 'webdav';
             staging.hidden = list.value === 'webdav';
-            stageNote.hidden = list.value !== 'webdav';
-            pick.hidden = list.value !== 'local';
+            stageNote.textContent = t(list.value === 'webdav'
+                ? 'WebDAV 下载始终使用安装目录下的 tmp/ 缓存。'
+                : '缓存固定使用安装目录下的 tmp/。');
             pathInput.placeholder = list.value === 'smb' ? '//nas/share/folder'
                 : list.value === 'webdav' ? 'https://dav.example.net/folder/' : '';
         }
         list.addEventListener('change', syncType);
         const fields = element('div', undefined, 'fields');
         fields.append(name, type);
-        const editorActions = element('div', undefined, 'settings-buttons');
-        editorActions.append(pick);
-        editor.append(fields, path, remote, plain, staging, stageNote, editorActions);
+        editor.append(fields, path, remote, plain, staging, stageNote);
 
         const summary = element('div', undefined, 'destination-summary');
         const details = element('div', undefined, 'destination-details');
@@ -106,38 +96,6 @@
         syncType();
         if (!item.ID) nameInput.focus();
     }
-
-    async function paintFolders(path) {
-        pickerPath = path;
-        $('local-picker-path').textContent = path || t('选择本地目录');
-        $('local-picker-up').disabled = !path;
-        $('local-picker-select').disabled = !path;
-        const box = $('local-picker-options');
-        box.replaceChildren();
-        try {
-            const list = await request('/manage/local-folders?' + new URLSearchParams({ path }));
-            if (pickerPath !== path || !$('local-path-picker').open) return;
-            for (const folder of list || []) {
-                box.append(button(folder, () => {
-                    pickerStack.push(path);
-                    void paintFolders(folder);
-                }));
-            }
-            if (!list?.length) box.append(element('p', t('目录为空或没有可进入的子文件夹。')));
-        } catch (err) {
-            box.append(element('p', err.message, 'error'));
-        }
-    }
-
-    $('local-picker-up').onclick = () => paintFolders(pickerStack.pop() || '');
-    $('local-picker-close').onclick = () => $('local-path-picker').close();
-    $('local-picker-select').onclick = () => {
-        if (pickerField && pickerPath) {
-            pickerField.value = pickerPath;
-            pickerField.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-        $('local-path-picker').close();
-    };
 
     async function loadSettings() {
         try {

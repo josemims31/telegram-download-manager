@@ -97,7 +97,6 @@ func (d *dashboard) routes() http.Handler {
 	protected("POST /manage/files/delete", d.deleteFiles)
 	protected("GET /manage/settings", d.getSettings)
 	protected("PUT /manage/settings", d.putSettings)
-	protected("GET /manage/local-folders", d.localFolders)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(d.cfg.AllowedClients) > 0 {
 			host, _, _ := net.SplitHostPort(r.RemoteAddr)

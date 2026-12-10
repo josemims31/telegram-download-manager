@@ -88,35 +88,6 @@ func validLocalDir(roots []string, value string) (string, error) {
 	return "", errors.New("本地目录必须存在且位于允许的路径内")
 }
 
-func (d *dashboard) localFolders(w http.ResponseWriter, r *http.Request) {
-	value := r.URL.Query().Get("path")
-	if value == "" {
-		respond(w, 200, d.cfg.LocalRoots)
-		return
-	}
-	dir, err := validLocalDir(d.cfg.LocalRoots, value)
-	if errors.Is(err, os.ErrPermission) {
-		problem(w, 403, errors.New("没有读取本地目录的权限"))
-		return
-	}
-	if err != nil {
-		problem(w, 400, err)
-		return
-	}
-	files, err := os.ReadDir(dir)
-	if err != nil {
-		problem(w, 403, errors.New("没有读取本地目录的权限"))
-		return
-	}
-	out := make([]string, 0)
-	for _, f := range files {
-		if f.IsDir() && !strings.HasPrefix(f.Name(), ".") {
-			out = append(out, filepath.Join(dir, f.Name()))
-		}
-	}
-	respond(w, 200, out)
-}
-
 func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 	var form struct {
 		Telegram            *TelegramConfig

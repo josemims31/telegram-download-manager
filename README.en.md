@@ -90,7 +90,7 @@ The installer creates `config/config.json` from the [configuration template](con
 | `destinations` | Set initial destinations here or manage them under **Settings → Download destinations**. Keep destination IDs and paths stable after adding tasks to the queue. |
 | `downloadThreads` | Max download connections per file. Supports 1, 2, 4, or 8 and defaults to 8 when unset. Also available under **Settings → Download**. |
 | `concurrentDownloads` | Max files downloaded simultaneously, from 1 to 5. Defaults to 5. Also available under **Settings → Download**. |
-| `localRoots` | Local roots available in the web folder picker. When empty, the picker uses the configured local download directories. |
+| `localRoots` | Allowed roots for local save paths entered in the dashboard. When empty, the configured local download directories serve as the roots. |
 | `allowedClients` | Optional list of CIDR ranges allowed to access the dashboard. |
 
 Example destination list
@@ -118,7 +118,7 @@ To change the listen address, port, or password, edit `/opt/telegram-download-ma
 | `data/downloads/` | Default local download destination |
 | `/etc/systemd/system/tdm.service` | System service and boot entry |
 
-Under **Settings → Download destinations → Edit**, enable **Stage locally before saving** for individual local or SMB destinations. Mount the NFS share before adding it as a local destination in the dashboard. For file-based configuration, set `requireNetworkMount: true` to fail downloads when the network mount is unavailable. WebDAV always stages locally. In the config file, use `stageBeforeSaving: true` on a destination. Staging files go in `tmp/` beside `data/` and `config/`. The service removes them after all destinations are saved and numbers duplicate file names. If a destination write fails, retrying can reuse the complete staged file.
+Under **Settings → Download destinations → Edit**, enter the final save path and enable **Use local disk cache** for individual local or SMB destinations as needed. Mount the NFS share before adding it as a local destination in the dashboard. For file-based configuration, set `requireNetworkMount: true` to fail downloads when the network mount is unavailable. WebDAV always uses the cache. In the config file, use `stageBeforeSaving: true` on a destination. The cache uses `tmp/` in the installation directory beside `data/` and `config/`. The service removes cached files after all destinations are saved and numbers duplicate file names. If a destination write fails, retrying can reuse the complete cached file.
 
 When you add a local destination or change its path, the dashboard tests write access as the service account. If the test fails, it shows the reason and relevant permission commands or systemd settings.
 
