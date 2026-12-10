@@ -34,10 +34,11 @@ type Task struct {
 	Locations                                                         map[string]string
 	Completed                                                         map[string]string
 	Planned                                                           map[string]Publication
-	DeleteRule                                                        string   `json:",omitempty"`
-	Cleanup                                                           string   `json:",omitempty"`
-	CleanupReady                                                      int64    `json:",omitempty"`
-	MediaTypes                                                        []string `json:",omitempty"`
+	Staged                                                            *Publication `json:",omitempty"`
+	DeleteRule                                                        string       `json:",omitempty"`
+	Cleanup                                                           string       `json:",omitempty"`
+	CleanupReady                                                      int64        `json:",omitempty"`
+	MediaTypes                                                        []string     `json:",omitempty"`
 	monitorCheck                                                      bool
 }
 
@@ -76,6 +77,8 @@ func openQueue(state string) (*queue, error) {
 			created INTEGER NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS task_order ON tasks(state,kind,ready,created);
+		CREATE INDEX IF NOT EXISTS task_staged_file ON tasks(json_extract(payload,'$.Staged.Name'))
+			WHERE json_extract(payload,'$.Staged.Name') IS NOT NULL;
 		CREATE TABLE IF NOT EXISTS history_seen(scope TEXT NOT NULL, post INTEGER NOT NULL, task_id TEXT NOT NULL, PRIMARY KEY(scope,post));
 		CREATE TABLE IF NOT EXISTS history_positions(scope TEXT PRIMARY KEY, oldest INTEGER NOT NULL, newest INTEGER NOT NULL);
 		CREATE TABLE IF NOT EXISTS temporary(target TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(target,name));
@@ -247,6 +250,13 @@ func (q *queue) track(ctx context.Context, target, name string) error {
 func (q *queue) untrack(ctx context.Context, target, name string) error {
 	_, err := q.db.ExecContext(ctx, "DELETE FROM temporary WHERE target=? AND name=?", target, name)
 	return err
+}
+
+func (q *queue) stageRetained(ctx context.Context, name string) (bool, error) {
+	var retained bool
+	err := q.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM tasks
+		WHERE json_extract(payload,'$.Staged.Name')=?)`, name).Scan(&retained)
+	return retained, err
 }
 
 func (q *queue) temps(ctx context.Context) ([]temporary, error) {

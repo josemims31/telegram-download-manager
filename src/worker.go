@@ -53,7 +53,7 @@ func newWorker(cfg Config, q *queue, src telegramSource) *worker {
 	w := &worker{
 		cfg: cfg, queue: q, source: src, targets: map[string]Destination{},
 		wake: make(chan struct{}, 1), monitorWake: make(chan struct{}, 1),
-		stage:  Destination{ID: "@stage", Type: "local", Path: filepath.Join(cfg.StateDir, "staging")},
+		stage:  Destination{ID: "@tmp", Type: "local", Path: cfg.stagingDir()},
 		active: map[string]*activeTask{}, activeTemps: map[string]bool{}, publishLock: map[string]*sync.Mutex{},
 	}
 	for _, d := range cfg.Destinations {
@@ -135,7 +135,7 @@ func (w *worker) manipulate(ctx context.Context, id, op string) error {
 		}
 		t.State = "paused"
 		if op == "cancel" {
-			t.State = "canceled"
+			t.State, t.Staged = "canceled", nil
 		}
 	case "retry", "resume":
 		if t.State != "failed" && t.State != "paused" && t.State != "canceled" {
@@ -259,7 +259,7 @@ func (w *worker) finish(parent context.Context, t, checkpoint Task, page []Disco
 		}
 		t.State = "paused"
 		if active.action == "cancel" {
-			t.State = "canceled"
+			t.State, t.Staged = "canceled", nil
 		}
 		err = w.queue.add(ctx, t)
 	default:
@@ -324,7 +324,10 @@ func (w *worker) cleanTemps(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	buckets := map[string]Destination{"@stage": w.stage}
+	buckets := map[string]Destination{
+		w.stage.ID: w.stage,
+		"@stage":   {Type: "local", Path: filepath.Join(w.cfg.StateDir, "staging")},
+	}
 	for _, d := range w.targets {
 		buckets[d.ID+"@"+location(d)] = d
 	}
@@ -338,6 +341,12 @@ func (w *worker) cleanTemps(ctx context.Context) {
 		w.tempMu.Unlock()
 		if inUse {
 			continue
+		}
+		if item.target == w.stage.ID {
+			retained, err := w.queue.stageRetained(ctx, item.name)
+			if retained || err != nil {
+				continue
+			}
 		}
 		op, cancel := context.WithTimeout(ctx, 25*time.Second)
 		v, err := openVolume(op, cfg)
@@ -377,12 +386,15 @@ func (w *worker) dropTemp(ctx context.Context, v volume, key, name string) {
 	}
 }
 
+var errStageCopy = errors.New("暂存文件需要复制")
+
 type targetWrite struct {
 	dst       Destination
 	v         volume
 	key, name string
 	file      fileWriter
 	err       error
+	staged    bool
 }
 
 func (w *worker) makeTemp(ctx context.Context, v volume, key string) (fileWriter, string, error) {
@@ -423,17 +435,8 @@ func (f fanout) Write(p []byte) (int, error) {
 }
 
 func (w *worker) transfer(ctx context.Context, t *Task, active *activeTask) error {
-	if t.Peer.Kind == "" {
-		p, err := w.source.resolve(ctx, t.Input)
-		if err != nil {
-			return err
-		}
-		t.Peer = p
-	}
 	targets := make([]*targetWrite, 0, len(t.Targets))
-	pipes := make([]*targetWrite, 0, len(t.Targets)+1)
 	var stage *targetWrite
-	var stageLocalPath string
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
@@ -445,7 +448,11 @@ func (w *worker) transfer(ctx context.Context, t *Task, active *activeTask) erro
 				target.file.Close()
 			}
 			if target.name != "" {
-				w.dropTemp(cleanup, target.v, target.key, target.name)
+				if target == stage && t.Staged != nil && t.Staged.Name == stage.name {
+					w.releaseTemp(stage.name)
+				} else {
+					w.dropTemp(cleanup, target.v, target.key, target.name)
+				}
 			}
 			target.v.Close()
 		}
@@ -456,85 +463,151 @@ func (w *worker) transfer(ctx context.Context, t *Task, active *activeTask) erro
 	if t.Planned == nil {
 		t.Planned = map[string]Publication{}
 	}
+	var stageNeeded bool
 	for _, id := range t.Targets {
 		if t.Completed[id] != "" {
 			continue
 		}
 		d, ok := w.targets[id]
-		target := &targetWrite{dst: d, key: id + "@" + location(d)}
+		target := &targetWrite{dst: d, key: id + "@" + location(d), staged: d.usesStaging()}
+		targets = append(targets, target)
 		if !ok || location(d) != t.Locations[id] {
 			target.dst.ID = id
 			target.err = errors.New("目录配置已改变，请重新添加任务")
-			targets = append(targets, target)
 			continue
 		}
-		targets = append(targets, target)
-		v, err := openVolume(ctx, d)
-		target.v, target.err = v, err
-		if err != nil {
-			continue
-		}
-		if plan, ok := t.Planned[id]; ok {
-			published, err := checkPublication(ctx, v, plan)
-			if err != nil {
+		target.v, target.err = openVolume(ctx, d)
+		if target.err == nil {
+			if plan, ok := t.Planned[id]; ok {
+				published, err := checkPublication(ctx, target.v, plan)
 				target.err = err
-				continue
-			}
-			if published {
-				t.Completed[id] = plan.Name
-				delete(t.Planned, id)
-				if err := w.queue.add(ctx, *t); err != nil {
-					return err
+				if published {
+					t.Completed[id] = plan.Name
+					delete(t.Planned, id)
+					if err := w.queue.add(ctx, *t); err != nil {
+						return err
+					}
+					continue
 				}
-				continue
 			}
 		}
-		if d.Type == "webdav" {
-			if stage == nil {
-				stage = &targetWrite{dst: w.stage, key: "@stage"}
-				stage.v, stage.err = openVolume(ctx, w.stage)
-				if stage.err == nil {
-					stage.file, stage.name, stage.err = w.makeTemp(ctx, stage.v, stage.key)
-				}
-				if stage.err == nil {
-					stageLocalPath = filepath.Join(w.stage.Path, stage.name)
-					pipes = append(pipes, stage)
-				}
+		stageNeeded = stageNeeded || target.staged
+	}
+	if len(t.Completed) == len(t.Targets) {
+		t.Staged = nil
+		return nil
+	}
+	if stageNeeded || t.Staged != nil {
+		stage = &targetWrite{dst: w.stage, key: w.stage.ID}
+		stage.v, stage.err = openVolume(ctx, w.stage)
+		if stage.err != nil {
+			stage.err = fmt.Errorf("无法打开暂存目录 %s：%w", w.stage.Path, stage.err)
+			if t.Staged != nil {
+				return stage.err
 			}
-			target.err = stage.err
-		} else {
-			target.file, target.name, target.err = w.makeTemp(ctx, v, target.key)
+		} else if t.Staged != nil {
+			staged := *t.Staged
+			if !tempName.MatchString(staged.Name) {
+				return errors.New("暂存文件记录无效")
+			}
+			stage.name = staged.Name
+			complete, err := checkPublication(ctx, stage.v, staged)
+			if err != nil {
+				return err
+			}
+			if !complete {
+				w.dropTemp(ctx, stage.v, stage.key, stage.name)
+				t.Staged, stage.name = nil, ""
+			}
+		}
+	}
+	if t.Staged == nil {
+		pipes := make([]*targetWrite, 0, len(targets)+1)
+		if stageNeeded && stage.err == nil {
+			stage.file, stage.name, stage.err = w.makeTemp(ctx, stage.v, stage.key)
+			if stage.err != nil {
+				stage.err = fmt.Errorf("无法写入暂存目录 %s：%w", w.stage.Path, stage.err)
+			} else {
+				pipes = append(pipes, stage)
+			}
+		}
+		for _, target := range targets {
+			if target.staged || target.err != nil || t.Completed[target.dst.ID] != "" {
+				continue
+			}
+			target.file, target.name, target.err = w.makeTemp(ctx, target.v, target.key)
 			if target.err == nil {
 				pipes = append(pipes, target)
 			}
 		}
+		if len(pipes) == 0 {
+			if stage != nil && stage.err != nil {
+				return stage.err
+			}
+			return transferErrors(targets)
+		}
+		size, digest, err := w.fetchMedia(ctx, t, active, pipes)
+		if err != nil {
+			return err
+		}
+		if stageNeeded && stage.err == nil {
+			t.Staged = &Publication{Name: stage.name, Size: size, SHA256: digest}
+			if err := w.queue.add(context.WithoutCancel(ctx), *t); err != nil {
+				return err
+			}
+		}
+		for _, target := range targets {
+			if !target.staged && target.err == nil && t.Completed[target.dst.ID] == "" {
+				target.err = w.publishTemp(ctx, t, target, size, digest)
+			}
+		}
+	}
+	active.phase.Store("保存")
+	for _, target := range targets {
+		if t.Completed[target.dst.ID] != "" || target.err != nil {
+			continue
+		}
+		if t.Staged == nil {
+			target.err = stage.err
+			continue
+		}
+		target.err = w.saveStaged(ctx, t, stage, target)
 	}
 	if len(t.Completed) == len(t.Targets) {
-		return nil
+		// The queue already records each publication. A crash before this
+		// cleanup can recover those completed targets without downloading again.
+		t.Staged = nil
 	}
-	if len(pipes) == 0 {
-		return transferErrors(targets)
+	return transferErrors(targets)
+}
+
+func (w *worker) fetchMedia(ctx context.Context, t *Task, active *activeTask, pipes []*targetWrite) (int64, string, error) {
+	if t.Peer.Kind == "" {
+		p, err := w.source.resolve(ctx, t.Input)
+		if err != nil {
+			return 0, "", err
+		}
+		t.Peer = p
 	}
 	data, err := w.source.media(ctx, t.Owner, t.Peer, t.Post)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	if !acceptsMediaType(t.MediaTypes, data.MediaType) {
-		return errors.New("附件类型已变化，不符合自动下载规则")
+		return 0, "", errors.New("附件类型已变化，不符合自动下载规则")
 	}
 	t.Name, t.Size = data.Name, data.Size
 	if err := w.queue.add(ctx, *t); err != nil {
-		return err
+		return 0, "", err
 	}
 	active.phase.Store("下载")
 	h := sha256.New()
-	err = data.Stream(ctx, fanout{pipes, h, &active.bytes})
-	if err != nil {
-		return err
+	if err := data.Stream(ctx, fanout{pipes, h, &active.bytes}); err != nil {
+		return 0, "", err
 	}
 	size := active.bytes.Load()
 	if data.Size > 0 && size != data.Size {
-		return errors.New("Telegram 返回的文件长度与附件信息不匹配")
+		return 0, "", errors.New("Telegram 返回的文件长度与附件信息不匹配")
 	}
 	for _, target := range pipes {
 		if target.err == nil {
@@ -544,36 +617,62 @@ func (w *worker) transfer(ctx context.Context, t *Task, active *activeTask) erro
 		target.file = nil
 	}
 	active.phase.Store("保存")
-	digest := hex.EncodeToString(h.Sum(nil))
-	for _, target := range targets {
-		id := target.dst.ID
-		if t.Completed[id] != "" || target.err != nil {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
+	return size, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (w *worker) saveStaged(ctx context.Context, t *Task, stage, target *targetWrite) error {
+	staged := *t.Staged
+	if local, ok := target.v.(localVolume); ok {
+		err := w.publish(ctx, t, target, staged.Size, staged.SHA256, func(name string) error {
+			return linkStaged(stage.v.(localVolume), staged.Name, local, name)
+		})
+		if !errors.Is(err, errStageCopy) {
 			return err
 		}
-		if dav, ok := target.v.(*davVolume); ok {
-			if stage.err != nil {
-				target.err = stage.err
-				continue
-			}
-			target.name = ".tdm-" + newID() + ".part"
-			file, err := os.Open(stageLocalPath)
-			if err == nil {
-				if err = w.trackTemp(ctx, target.key, target.name); err == nil {
-					err = dav.put(ctx, target.name, file, size)
-				}
-				file.Close()
-			}
-			if err != nil {
-				target.err = err
-				continue
-			}
-		}
-		target.err = w.publish(ctx, t, target, size, digest)
 	}
-	return transferErrors(targets)
+	source, _, err := stage.v.open(ctx, staged.Name)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	if dav, ok := target.v.(*davVolume); ok {
+		target.name = ".tdm-" + newID() + ".part"
+		if err := w.trackTemp(ctx, target.key, target.name); err != nil {
+			return err
+		}
+		if err := dav.put(ctx, target.name, source, staged.Size); err != nil {
+			return err
+		}
+	} else {
+		file, name, err := w.makeTemp(ctx, target.v, target.key)
+		target.name = name
+		if err != nil {
+			return err
+		}
+		size, err := io.Copy(file, cancelableReader{ctx, source})
+		if err == nil && size != staged.Size {
+			err = io.ErrUnexpectedEOF
+		}
+		if err == nil {
+			err = file.Sync()
+		}
+		if err := errors.Join(err, file.Close()); err != nil {
+			return err
+		}
+	}
+	return w.publishTemp(ctx, t, target, staged.Size, staged.SHA256)
+}
+
+type cancelableReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r cancelableReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
 }
 
 func transferErrors(targets []*targetWrite) error {
@@ -607,14 +706,20 @@ func checkPublication(ctx context.Context, v volume, p Publication) (bool, error
 		return false, nil
 	}
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(r, p.Size+1))
+	n, err := io.Copy(h, io.LimitReader(cancelableReader{ctx, r}, p.Size+1))
 	if err != nil {
 		return false, err
 	}
 	return n == p.Size && hex.EncodeToString(h.Sum(nil)) == p.SHA256, nil
 }
 
-func (w *worker) publish(ctx context.Context, t *Task, d *targetWrite, size int64, digest string) error {
+func (w *worker) publishTemp(ctx context.Context, t *Task, d *targetWrite, size int64, digest string) error {
+	return w.publish(ctx, t, d, size, digest, func(name string) error {
+		return d.v.publish(ctx, d.name, name)
+	})
+}
+
+func (w *worker) publish(ctx context.Context, t *Task, d *targetWrite, size int64, digest string, commit func(string) error) error {
 	id := d.dst.ID
 	lock := w.publishLock[id]
 	lock.Lock()
@@ -637,7 +742,7 @@ func (w *worker) publish(ctx context.Context, t *Task, d *targetWrite, size int6
 		if err := w.queue.add(ctx, *t); err != nil {
 			return err
 		}
-		if err := d.v.publish(ctx, d.name, name); err != nil {
+		if err := commit(name); err != nil {
 			if errors.Is(err, errCollision) {
 				continue
 			}

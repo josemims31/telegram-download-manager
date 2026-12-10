@@ -31,6 +31,7 @@ type Config struct {
 	ConcurrentDownloads int
 
 	defaultDestinationID string
+	tmpDir               string
 }
 
 type TelegramConfig struct {
@@ -41,6 +42,19 @@ type TelegramConfig struct {
 type Destination struct {
 	ID, Name, Type, Path, Username, Password string
 	AllowPlainHTTP                           bool
+	StageBeforeSaving                        bool
+	RequireNetworkMount                      bool
+}
+
+func (d Destination) usesStaging() bool {
+	return d.StageBeforeSaving || d.Type == "webdav"
+}
+
+func (cfg Config) stagingDir() string {
+	if cfg.tmpDir != "" {
+		return cfg.tmpDir
+	}
+	return filepath.Join(filepath.Dir(cfg.StateDir), "tmp")
 }
 
 type UpdateConfig struct {
@@ -106,6 +120,11 @@ func loadConfig(filename string, demo bool) (Config, error) {
 	for i, name := range cfg.LocalRoots {
 		cfg.LocalRoots[i] = resolve(name)
 	}
+	project := base
+	if filepath.Base(base) == "config" {
+		project = filepath.Dir(base)
+	}
+	cfg.tmpDir = filepath.Join(project, "tmp")
 	defaultPath := filepath.Join(base, "..", "data", "downloads")
 	var configuredDefaultID string
 	for i := range cfg.Destinations {
@@ -180,6 +199,9 @@ func validateConfig(cfg Config) error {
 		case "local":
 			if !filepath.IsAbs(d.Path) || within(d.Path, cfg.StateDir) || within(cfg.StateDir, d.Path) {
 				return fmt.Errorf("目录 %s 与项目数据目录不能互相包含", d.ID)
+			}
+			if within(d.Path, cfg.stagingDir()) || within(cfg.stagingDir(), d.Path) {
+				return fmt.Errorf("目录 %s 与暂存目录不能互相包含", d.ID)
 			}
 		case "smb":
 			if _, _, _, err := splitSMB(d.Path); err != nil {

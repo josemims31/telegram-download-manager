@@ -10,7 +10,7 @@
     "apiHash": ""
   },
   "destinations": [
-    { "id": "local", "name": "本地下载", "type": "local", "path": "../data/downloads" }
+    { "id": "local", "name": "本地下载", "type": "local", "path": "../data/downloads", "stageBeforeSaving": false }
   ],
   "updates": {
     "mode": "manual",

@@ -268,7 +268,8 @@ func TestWebDAVRetryPreservesLocalPublication(t *testing.T) {
 	defer server.Close()
 	d := Destination{ID: "dav", Name: "WebDAV 夹", Type: "webdav", Path: server.URL + "/telegram/", AllowPlainHTTP: true}
 	cfg, q := fixture(t, d)
-	w := newWorker(cfg, q, demoSource{})
+	source := &countedSource{}
+	w := newWorker(cfg, q, source)
 	name := "示例资料 77.csv"
 	original := filepath.Join(cfg.Destinations[0].Path, name)
 	if err := os.WriteFile(original, []byte("existing"), 0600); err != nil {
@@ -287,15 +288,19 @@ func TestWebDAVRetryPreservesLocalPublication(t *testing.T) {
 	if task.Completed["local"] != "示例资料 77 (2).csv" || task.Completed["dav"] != "" {
 		t.Fatalf("unexpected publication %#v", task.Completed)
 	}
-	stage := filepath.Join(cfg.StateDir, "staging")
-	if files, err := os.ReadDir(stage); err != nil || len(files) != 0 {
-		t.Fatalf("staging not clean %v %v", files, err)
+	stage := cfg.stagingDir()
+	w.cleanTemps(ctx)
+	if files, err := os.ReadDir(stage); err != nil || len(files) != 1 || task.Staged == nil || files[0].Name() != task.Staged.Name {
+		t.Fatalf("complete staged file was not retained: %v %v", files, err)
 	}
 	reject.Store(false)
 	if err := w.manipulate(ctx, id, "retry"); err != nil {
 		t.Fatal(err)
 	}
 	task = untilTask(t, q, id, "done")
+	if source.streams.Load() != 1 || task.Staged != nil {
+		t.Fatalf("retry downloaded the file again or retained the staging record: %#v", task.Staged)
+	}
 	if task.Completed["dav"] != name {
 		t.Fatalf("missing WebDAV output %#v", task.Completed)
 	}
@@ -578,7 +583,7 @@ func TestSMBDirectNoLocalStage(t *testing.T) {
 	if len(task.Completed) != 1 {
 		t.Fatal(task.Completed)
 	}
-	for _, name := range []string{cfg.Destinations[0].Path, filepath.Join(cfg.StateDir, "staging")} {
+	for _, name := range []string{cfg.Destinations[0].Path, cfg.stagingDir()} {
 		files, err := os.ReadDir(name)
 		if err != nil || len(files) != 0 {
 			t.Fatalf("SMB was not direct: %v %v", files, err)
@@ -618,7 +623,7 @@ func TestOneTaskWritesLocalSMBAndWebDAV(t *testing.T) {
 	davRoot := t.TempDir()
 	server := httptest.NewServer(&webdav.Handler{FileSystem: webdav.Dir(davRoot), LockSystem: webdav.NewMemLS()})
 	defer server.Close()
-	smb := Destination{ID: "nas", Name: "测试 NAS", Type: "smb", Path: share, Username: "tgdl-fixture", Password: "test-only"}
+	smb := Destination{ID: "nas", Name: "测试 NAS", Type: "smb", Path: share, Username: "tgdl-fixture", Password: "test-only", StageBeforeSaving: true}
 	dav := Destination{ID: "dav", Name: "WebDAV", Type: "webdav", Path: server.URL, AllowPlainHTTP: true}
 	cfg, q := fixture(t, smb, dav)
 	ctx := context.Background()
@@ -655,7 +660,7 @@ func TestOneTaskWritesLocalSMBAndWebDAV(t *testing.T) {
 		}
 		v.Close()
 	}
-	if files, err := os.ReadDir(filepath.Join(cfg.StateDir, "staging")); err != nil || len(files) != 0 {
+	if files, err := os.ReadDir(cfg.stagingDir()); err != nil || len(files) != 0 {
 		t.Fatal("webdav staging not cleared", files, err)
 	}
 }
@@ -800,5 +805,63 @@ func TestConcurrentDownloadsKeepProgressActionsAndFilesSeparate(t *testing.T) {
 	pending, err = filepath.Glob(filepath.Join(dir, ".tdm-*.part"))
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("temporary files after all tasks stopped: %v (%v)", pending, err)
+	}
+}
+
+func TestStagingIsPerDestinationAndPreservesNames(t *testing.T) {
+	ctx := context.Background()
+	staged := Destination{ID: "second", Name: "Staged", Type: "local", Path: t.TempDir(), StageBeforeSaving: true}
+	cfg, q := fixture(t, staged)
+	original := filepath.Join(staged.Path, "same.bin")
+	if err := os.WriteFile(original, []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	source := simultaneousSource{started: make(chan int, 1), release: make(chan struct{})}
+	w := newWorker(cfg, q, source)
+	if err := w.add(ctx, Task{Kind: "download", Peer: demoChats[0], Post: 12, Targets: []string{"local", "second"}}); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := q.snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchWorker(t, w)
+	select {
+	case <-source.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download did not start")
+	}
+	w.cleanTemps(ctx)
+	for dir, expected := range map[string]int{cfg.stagingDir(): 1, cfg.Destinations[0].Path: 1, staged.Path: 0} {
+		parts, err := filepath.Glob(filepath.Join(dir, ".tdm-*.part"))
+		if err != nil || len(parts) != expected {
+			t.Fatalf("%s: got %v (%v), expected %d temporary files", dir, parts, err, expected)
+		}
+	}
+	close(source.release)
+	task := untilTask(t, q, tasks[0].ID, "done")
+	if task.Completed["second"] != "same (2).bin" || task.Completed["local"] != "same.bin" {
+		t.Fatalf("wrong publication names: %v", task.Completed)
+	}
+	for _, d := range cfg.Destinations {
+		name := filepath.Join(d.Path, task.Completed[d.ID])
+		got, err := os.ReadFile(name)
+		if err != nil || !bytes.Equal(got, bytes.Repeat([]byte{12}, 12)) {
+			t.Fatalf("invalid file %s: %v %v", name, got, err)
+		}
+	}
+	if got, err := os.ReadFile(original); err != nil || string(got) != "existing" {
+		t.Fatalf("original file changed: %v %v", got, err)
+	}
+	if files, err := os.ReadDir(cfg.stagingDir()); err != nil || len(files) != 0 {
+		t.Fatalf("staging not clean %v %v", files, err)
+	}
+}
+
+func TestMissingNetworkMountDoesNotWriteToLocalDirectory(t *testing.T) {
+	d := Destination{Type: "local", Path: t.TempDir(), RequireNetworkMount: true}
+	if v, err := openVolume(context.Background(), d); err == nil {
+		v.Close()
+		t.Fatal("ordinary local directory accepted as a network mount")
 	}
 }

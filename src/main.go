@@ -274,25 +274,39 @@ func serve(parent context.Context, cfg Config, demo bool, trial string, sessions
 }
 
 func prepareStorage(cfg Config) error {
-	if err := os.MkdirAll(filepath.Join(cfg.StateDir, "staging"), 0700); err != nil {
+	if err := os.MkdirAll(cfg.StateDir, 0700); err != nil {
 		return err
 	}
 	state, err := filepath.EvalSymlinks(cfg.StateDir)
 	if err != nil {
 		return err
 	}
+	// An existing systemd service may need its installer rerun to grant
+	// access to the new staging directory. Direct downloads can still start.
+	stage := cfg.stagingDir()
+	if err := os.MkdirAll(stage, 0700); err != nil && !errors.Is(err, os.ErrPermission) && !errors.Is(err, syscall.EROFS) {
+		return err
+	}
+	if real, err := filepath.EvalSymlinks(stage); err == nil && real != stage {
+		return errors.New("暂存目录不能是符号链接")
+	}
 	for _, d := range cfg.Destinations {
 		if d.Type != "local" {
 			continue
 		}
-		if err := os.MkdirAll(d.Path, 0700); err != nil {
-			return err
+		if !d.RequireNetworkMount {
+			if err := os.MkdirAll(d.Path, 0700); err != nil {
+				return err
+			}
 		}
 		real, err := filepath.EvalSymlinks(d.Path)
+		if d.RequireNetworkMount && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		for _, pair := range [][2]string{{state, real}, {real, state}} {
+		for _, pair := range [][2]string{{state, real}, {real, state}, {stage, real}, {real, stage}} {
 			rel, err := filepath.Rel(pair[0], pair[1])
 			if err == nil && filepath.IsLocal(rel) {
 				return errors.New("下载目录不能包含项目数据，也不能放在项目数据目录内")

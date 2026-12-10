@@ -12,7 +12,7 @@ Sign in to Telegram from the web dashboard and download message attachments your
 | Download message history | Pick a chat and filter by message count, date, or starting message ID. History progress is saved so you can resume after restarting. |
 | Automatic chat downloads | Under **Telegram account**, select a chat or add an accessible chat by its public username or link. Choose one or more destinations and select images, videos, audio, or other files. You can opt to delete each original message after saving to every destination. Deletion is off by default. |
 | Download queue | See per-task download speed, total download speed, and a time-remaining countdown. Pause, retry, and remove tasks. Retries skip destinations that already succeeded. Failed and canceled downloads clean up incomplete temporary files. |
-| Download destinations | Save to multiple local, SMB, or WebDAV folders. Local and SMB writes go directly to the destination. WebDAV uploads start once the complete file has been staged locally. |
+| Download destinations | Save to multiple local, SMB, or WebDAV folders. Local and SMB destinations can opt in to local staging. WebDAV uploads start once the complete file has been staged locally. |
 | File manager | Browse the actual folders at each destination, including files you placed there yourself. View image thumbnails, select multiple files, download them in batches, and delete originals after confirmation. |
 
 Completed downloads are kept indefinitely. Deleting a source message in Telegram or removing a queue entry leaves the saved file in place. Use the file manager to delete files when needed.
@@ -104,7 +104,7 @@ Example destination list
 ]
 ```
 
-For SMB, create the share and target folder first. For WebDAV, create the target directory and grant `PROPFIND`, `PUT`, and `MOVE` permissions. WebDAV uses HTTPS by default and rejects redirects. Enable `allowPlainHTTP: true` for a specific destination when it requires HTTP. Local WebDAV staging files are stored under `stateDir/staging`.
+For SMB, create the share and target folder first. For WebDAV, create the target directory and grant `PROPFIND`, `PUT`, and `MOVE` permissions. WebDAV uses HTTPS by default and rejects redirects. Enable `allowPlainHTTP: true` for a specific destination when it requires HTTP. WebDAV uploads begin after the download finishes.
 
 Telegram API credentials, destinations, and update policy saved in the dashboard are written to `stateDir/web-settings.json` with mode 0600. Saving settings reloads the service and resumes pending tasks. Manage the admin password, bind address, allowed network ranges, and update signing public key in the main configuration file. To switch languages, open **Settings → Language**.
 
@@ -114,9 +114,14 @@ To change the listen address, port, or password, edit `/opt/telegram-download-ma
 |---|---|
 | `src/` | Application source and web assets in the GitHub repository |
 | `config/` | Configuration template and instance configuration |
-| `data/state/` | Database, Telegram session, staging, and application updates |
+| `data/state/` | Database, Telegram session, and application updates |
+| `tmp/` | Local staging files for pending transfers |
 | `data/downloads/` | Default local download destination |
 | `/etc/systemd/system/telegram-download-manager.service` | System service and boot entry |
+
+Under **Settings → Download destinations → Edit**, enable **Stage locally before saving** for individual local or SMB destinations. Mount the NFS share before adding it as a local destination in the dashboard. For file-based configuration, set `requireNetworkMount: true` to fail downloads when the network mount is unavailable. WebDAV always stages locally. In the config file, use `stageBeforeSaving: true` on a destination. Staging files go in `tmp/` beside `data/` and `config/`. The service removes them after all destinations are saved and numbers duplicate file names. If a destination write fails, retrying can reuse the complete staged file.
+
+For existing installations, rerun the install command to create `tmp/` and grant the service write access. The web updater updates the executable.
 
 The service uses a dedicated system account. To write to another local destination, grant that account access and add the path to `ReadWritePaths` with `systemctl edit telegram-download-manager`.
 

@@ -48,11 +48,20 @@
         checkbox.name = 'plain';
         checkbox.checked = !!item.AllowPlainHTTP;
         plain.append(checkbox, document.createTextNode(t('允许 HTTP')));
+        const staging = element('label', undefined, 'allow-http');
+        const stage = element('input');
+        stage.type = 'checkbox';
+        stage.name = 'stage';
+        stage.checked = !!item.StageBeforeSaving;
+        staging.append(stage, document.createTextNode(t('先暂存到本地')));
+        const stageNote = element('p', t('WebDAV 下载会先暂存到本地。'), 'muted');
         const remote = element('div', undefined, 'fields');
         remote.append(username, password);
         function syncType() {
             remote.hidden = list.value === 'local';
             plain.hidden = list.value !== 'webdav';
+            staging.hidden = list.value === 'webdav';
+            stageNote.hidden = list.value !== 'webdav';
             pick.hidden = list.value !== 'local';
             pathInput.placeholder = list.value === 'smb' ? '//nas/share/folder'
                 : list.value === 'webdav' ? 'https://dav.example.net/folder/' : '';
@@ -62,7 +71,7 @@
         fields.append(name, type);
         const editorActions = element('div', undefined, 'settings-buttons');
         editorActions.append(pick);
-        editor.append(fields, path, remote, plain, editorActions);
+        editor.append(fields, path, remote, plain, staging, stageNote, editorActions);
 
         const summary = element('div', undefined, 'destination-summary');
         const details = element('div', undefined, 'destination-details');
@@ -166,7 +175,11 @@
             try {
                 const current = await request('/manage/settings');
                 if (params.Telegram && current.apiID !== params.Telegram.APIID) continue;
-                if (params.Destinations && current.destinations.map(row => row.ID).join() !== params.Destinations.map(row => row.ID).join()) continue;
+                if (params.Destinations && current.destinations.length !== params.Destinations.length) continue;
+                if (params.Destinations && params.Destinations.some((row, i) => {
+                    const saved = current.destinations[i];
+                    return saved.ID !== row.ID || !!saved.StageBeforeSaving !== row.StageBeforeSaving;
+                })) continue;
                 if (params.UpdateMode && current.updateMode !== params.UpdateMode) continue;
                 if (params.DownloadThreads && current.downloadThreads !== params.DownloadThreads) continue;
                 if (params.ConcurrentDownloads && current.concurrentDownloads !== params.ConcurrentDownloads) continue;
@@ -192,11 +205,12 @@
         Telegram: { APIID: Number(form.get('api-id')), APIHash: form.get('api-hash') },
     }));
     submit($('settings-destinations'), async () => {
-        const destinations = [...document.querySelectorAll('.destination-row')].map(row => {
+        const destinations = [...$('destination-settings-list').querySelectorAll('.destination-row')].map(row => {
             const field = name => row.querySelector('[name="' + name + '"]').value.trim();
             return { ID: row.dataset.id, Name: field('name'), Type: field('kind'), Path: field('path'),
                 Username: field('username'), Password: row.querySelector('[name="password"]').value,
-                AllowPlainHTTP: row.querySelector('[name="plain"]').checked };
+                AllowPlainHTTP: row.querySelector('[name="plain"]').checked,
+                StageBeforeSaving: field('kind') !== 'webdav' && row.querySelector('[name="stage"]').checked };
         });
         await save({ Destinations: destinations });
     });

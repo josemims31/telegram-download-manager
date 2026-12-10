@@ -186,7 +186,7 @@ func (d *davVolume) remove(ctx context.Context, name string) error {
 
 func (d *davVolume) create(context.Context, string) (fileWriter, error) { return nil, os.ErrInvalid }
 
-func (d *davVolume) put(ctx context.Context, name string, file *os.File, size int64) error {
+func (d *davVolume) put(ctx context.Context, name string, file io.Reader, size int64) error {
 	res, err := d.request(ctx, http.MethodPut, name, file, size, map[string]string{"If-None-Match": "*", "Content-Type": "application/octet-stream"})
 	if err == nil {
 		res.Body.Close()

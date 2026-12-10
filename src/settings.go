@@ -161,6 +161,16 @@ func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				t.Path, t.Username, t.Password = path, "", ""
+				if root, err := os.OpenRoot(path); err == nil {
+					t.RequireNetworkMount = t.RequireNetworkMount || networkVolume(root)
+					root.Close()
+				}
+				for _, old := range cfg.Destinations {
+					if t.ID == old.ID && t.Type == old.Type && t.Path == old.Path && old.RequireNetworkMount {
+						t.RequireNetworkMount = true
+						break
+					}
+				}
 			} else {
 				if d.demo {
 					problem(w, 400, errors.New("演示只使用隔离的本地目录"))

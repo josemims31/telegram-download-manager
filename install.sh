@@ -8,7 +8,7 @@ unit=/etc/systemd/system/$service
 service_user=telegram-download-manager
 receipt=$project/.installed
 repository=josemims31/telegram-download-manager
-version=v0.1.11
+version=v0.1.12
 public_key=dqBBeCTFk4hiH8kUYc/Bgfm609x0JGJmiils4NvmTpA=
 usage='Usage: sudo bash install.sh [install [--lan] | uninstall]'
 
@@ -149,6 +149,8 @@ fi
 
 install -d -o root -g "$service_user" -m 0750 "$project/config"
 install -d -o "$service_user" -g "$service_user" -m 0700 "$project/data"
+[[ ! -L $project/tmp ]] || fail 'The staging directory must not be a symbolic link.'
+install -d -o "$service_user" -g "$service_user" -m 0700 "$project/tmp"
 install -m 0644 "$stage/config.example.json" "$project/config/config.example.json"
 first_install=0
 if [[ ! -e $config_file ]]; then
@@ -178,7 +180,7 @@ User=$service_user
 Group=$service_user
 WorkingDirectory=$project
 ExecStart=$project/tdm serve --config $project/config/config.json
-ReadWritePaths=$project/data
+ReadWritePaths=$project/data $project/tmp
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes
