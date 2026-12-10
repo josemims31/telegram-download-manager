@@ -3,10 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +11,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -139,40 +134,37 @@ func TestConfigTelegramAPIID(t *testing.T) {
 	}
 }
 
-func TestLauncherConfigLeavesNewFieldsToApp(t *testing.T) {
+func TestConfigKeepsSettingsFromBeforeWebUpdaterRemoval(t *testing.T) {
 	root := t.TempDir()
+	state := filepath.Join(root, "state")
+	if err := os.Mkdir(state, 0700); err != nil {
+		t.Fatal(err)
+	}
 	filename := filepath.Join(root, "config.json")
-	base := `{"webPassword":"long-fixture-password","stateDir":"custom/state","telegram":{"apiID":"0"},` +
-		`"destinations":[{"id":"local","name":"Downloads","type":"local","path":"downloads"}],`
-	const publicKey = "dqBBeCTFk4hiH8kUYc/Bgfm609x0JGJmiils4NvmTpA="
-	for _, test := range []struct {
-		name, tail string
-		wantStrict bool
-	}{
-		{name: "existing config", tail: `"updates":{"publicKey":"` + publicKey + `"}}`, wantStrict: true},
-		{name: "new top-level field", tail: `"updates":{"publicKey":"` + publicKey + `"},"futureSetting":true}`},
-		{name: "new update field", tail: `"updates":{"publicKey":"` + publicKey + `","futureSetting":true}}`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if err := os.WriteFile(filename, []byte(base+test.tail), 0600); err != nil {
-				t.Fatal(err)
-			}
-			launch, err := loadLauncherConfig(filename)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if launch.StateDir != filepath.Join(root, "custom", "state") || launch.Updates.PublicKey != publicKey {
-				t.Fatalf("unexpected launcher configuration: %+v", launch)
-			}
-			app, err := loadConfig(filename, false)
-			if test.wantStrict {
-				if err != nil || app.StateDir != launch.StateDir || app.Updates.PublicKey != launch.Updates.PublicKey {
-					t.Fatalf("application and launcher config disagree: %+v (%v)", app, err)
-				}
-			} else if err == nil || !strings.Contains(err.Error(), `unknown field "futureSetting"`) {
-				t.Fatalf("expected unknown field error from application, got %v", err)
-			}
-		})
+	config := `{"webPassword":"long-fixture-password","updates":{"mode":"install","repository":"fixture/project"},` +
+		`"destinations":[{"id":"local","name":"Downloads","type":"local","path":"./downloads"}]}`
+	if err := os.WriteFile(filename, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldSettings := map[string]any{
+		"UpdateMode": "install", "DownloadThreads": 4, "ConcurrentDownloads": 2,
+		"Telegram":     map[string]string{"APIID": "34709830", "APIHash": "fixture"},
+		"Destinations": []Destination{{ID: "saved", Name: "Saved", Type: "local", Path: filepath.Join(root, "saved")}},
+	}
+	raw, err := json.Marshal(oldSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "web-settings.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(filename, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Telegram.APIID != 34709830 || cfg.Telegram.APIHash != "fixture" || len(cfg.Destinations) != 1 ||
+		cfg.Destinations[0].ID != "saved" || cfg.DownloadThreads != 4 || cfg.ConcurrentDownloads != 2 {
+		t.Fatal("existing Telegram, destination, or download settings were lost")
 	}
 }
 
@@ -508,7 +500,7 @@ func TestHistoryCheckpointsAndDedup(t *testing.T) {
 func TestDownloadRoutesSecurity(t *testing.T) {
 	cfg, q := fixture(t)
 	w := newWorker(cfg, q, demoSource{})
-	d := newDashboard(cfg, w, &updater{cfg: cfg}, false)
+	d := newDashboard(cfg, w, false)
 	req := func(method, route, origin, token, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, route, strings.NewReader(body))
 		r.Header.Set("Origin", origin)
@@ -540,109 +532,11 @@ func TestDownloadRoutesSecurity(t *testing.T) {
 	if got := req("POST", "/manage/queue", origin, "", "{}", cookie); got.Code != 403 {
 		t.Fatal(got.Code)
 	}
-	if got := req("POST", "/manage/update/install", origin, "", "{}", cookie); got.Code != 403 {
+	if got := req("POST", "/manage/update/install", origin, "", "{}", cookie); got.Code != http.StatusNotFound {
 		t.Fatal(got.Code)
 	}
 	if got := req("GET", "/manage/download?target=local&path=../queue.sqlite", "", "", "", cookie); got.Code != 400 {
 		t.Fatal(got.Code)
-	}
-}
-
-func TestSignedUpdateMetadata(t *testing.T) {
-	var cfg Config
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := updateManifest{Version: "v1.22.1", OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: strings.Repeat("a", 64), Size: 5}
-	cfg.Updates.PublicKey = base64.StdEncoding.EncodeToString(pub)
-	raw, err := json.Marshal(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	record := signedUpdate{Manifest: raw, Signature: ed25519.Sign(key, raw)}
-	if verified, err := verifyManifest(cfg, record); err != nil || verified != m {
-		t.Fatal(verified, err)
-	}
-	record.Manifest = bytes.Replace(raw, []byte("v1.22.1"), []byte("v4.22.1"), 1)
-	if _, err := verifyManifest(cfg, record); err == nil {
-		t.Fatal("tampered manifest accepted")
-	}
-	if newer("v2.1.0", "v12.0.0") || !newer("v1.40.0", "v1.9.0") {
-		t.Fatal("numeric tags are not ordered")
-	}
-}
-
-type updateRoundTrip func(*http.Request) (*http.Response, error)
-
-func (rt updateRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return rt(r) }
-
-func TestUpdateCheckReportsAvailableVersion(t *testing.T) {
-	var cfg Config
-	cfg.Updates.Repository = "fixture/updates"
-	original := githubHTTP
-	t.Cleanup(func() { githubHTTP = original })
-	githubHTTP = &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
-		if req.URL.String() != "https://api.github.com/repos/fixture/updates/releases/latest" || req.Header.Get("Authorization") != "" {
-			t.Fatal("expected an anonymous request for the latest release")
-		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"tag_name":"v1.8.0"}`))}, nil
-	})}
-	u := &updater{cfg: cfg}
-	if err := u.check(context.Background(), false, ""); err != nil {
-		t.Fatal(err)
-	}
-	if got := u.status(); !got.Available || got.Staged || got.Latest != "v1.8.0" {
-		t.Fatal(got)
-	}
-}
-
-func TestGitHubStageVerifiesBinary(t *testing.T) {
-	var cfg Config
-	cfg.StateDir = t.TempDir()
-	cfg.Updates.Repository = "fixture/updates"
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Updates.PublicKey = base64.StdEncoding.EncodeToString(pub)
-	contents := []byte("fixture signed binary contents")
-	sum := sha256.Sum256(contents)
-	m := updateManifest{Version: "v1.8.0", OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: fmt.Sprintf("%x", sum), Size: int64(len(contents))}
-	raw, _ := json.Marshal(m)
-	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, raw))
-	original := githubHTTP
-	t.Cleanup(func() { githubHTTP = original })
-	githubHTTP = &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
-		var body []byte
-		switch {
-		case strings.HasSuffix(req.URL.Path, ".json"):
-			body = raw
-		case strings.HasSuffix(req.URL.Path, ".sig"):
-			body = []byte(sig)
-		default:
-			body = contents
-		}
-		if req.URL.Host != "github.com" {
-			return nil, errors.New("unexpected host")
-		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header)}, nil
-	})}
-	u := &updater{cfg: cfg}
-	if err := u.stage(context.Background(), m.Version); err != nil {
-		t.Fatal(err)
-	}
-	filename, installed, err := installedRelease(cfg, "pending")
-	if err != nil || installed != m {
-		t.Fatal(installed, err)
-	}
-	tampered := bytes.Clone(contents)
-	tampered[0] ^= 1
-	if err := os.WriteFile(filename, tampered, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := installedRelease(cfg, "pending"); err == nil {
-		t.Fatal("modified binary accepted")
 	}
 }
 

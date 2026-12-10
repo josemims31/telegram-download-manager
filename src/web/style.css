@@ -571,7 +571,7 @@ td:nth-child(2),td:nth-child(3) {
     justify-content: start;
     border: 0
 }
-#file-count,#update-check-time {
+#file-count {
     color: var(--muted);
     font-size: .88rem
 }
@@ -594,18 +594,6 @@ dialog::backdrop {
     display: flex;
     gap: 8px;
     margin-top: 12px
-}
-.update-info {
-    display: flex;
-    gap: 25px
-}
-.update-info>div {
-    display: grid;
-    gap: 4px
-}
-.update-info span {
-    color: var(--muted);
-    font-size: .89rem
 }
 .sr-only {
     position: absolute;

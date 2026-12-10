@@ -8,7 +8,7 @@ unit=/etc/systemd/system/$service
 service_user=telegram-download-manager
 receipt=$project/.installed
 repository=josemims31/telegram-download-manager
-version=v0.1.16
+version=v0.1.17
 public_key=dqBBeCTFk4hiH8kUYc/Bgfm609x0JGJmiils4NvmTpA=
 usage='Usage: sudo bash install.sh [install [--lan] | uninstall]'
 
@@ -99,7 +99,7 @@ download() {
 }
 
 release="https://github.com/$repository/releases/download/$version"
-asset="tdm-linux-$arch"
+asset="tdm-install-linux-$arch"
 download "$release/$asset.json" "$stage/manifest.json" 16384
 download "$release/$asset.sig" "$stage/signature.base64" 200
 printf '%s' "MCowBQYDK2VwAyEA$public_key" | openssl base64 -d -A > "$stage/public.der"
@@ -112,7 +112,7 @@ source="https://raw.githubusercontent.com/$repository/$version"
 download "$source/config/config.example.json" "$stage/config.example.json" 65536
 config_file=$project/config/config.json
 [[ ! -L $config_file ]] || fail 'The configuration file must not be a symbolic link.'
-python3 - "$stage" "$version" "$repository" "$public_key" "$config_file" "$enable_lan" "$arch" <<'PY'
+python3 - "$stage" "$version" "$arch" "$config_file" "$enable_lan" <<'PY'
 import hashlib
 import json
 import secrets
@@ -126,17 +126,16 @@ checksum = hashlib.sha256()
 with binary.open("rb") as stream:
     for block in iter(lambda: stream.read(1024 * 1024), b""):
         checksum.update(block)
-if (manifest.get("Version"), manifest.get("OS"), manifest.get("Arch")) != (sys.argv[2], "linux", sys.argv[7]):
+if (manifest.get("Version"), manifest.get("OS"), manifest.get("Arch")) != (sys.argv[2], "linux", sys.argv[3]):
     sys.exit("Update manifest does not match the release or platform.")
 if manifest.get("Size") != binary.stat().st_size or manifest.get("SHA256") != checksum.hexdigest():
     sys.exit("The release binary did not pass its size and SHA-256 checks.")
 config = json.loads((stage / "config.example.json").read_text(encoding="utf-8"))
 config["webPassword"] = secrets.token_urlsafe(24)
-config["updates"] = {"mode": "manual", "repository": sys.argv[3], "publicKey": sys.argv[4]}
 (stage / "config.json").write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-current = Path(sys.argv[5])
-if sys.argv[6] == "--lan" and current.exists():
+current = Path(sys.argv[4])
+if sys.argv[5] == "--lan" and current.exists():
     config = json.loads(current.read_text(encoding="utf-8"))
     listen_key = next((key for key in reversed(config) if key.lower() == "listen"), "listen")
     if config.get(listen_key) != "0.0.0.0:10007":

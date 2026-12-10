@@ -11,10 +11,5 @@
   },
   "destinations": [
     { "id": "local", "name": "本地下载", "type": "local", "path": "../data/downloads", "stageBeforeSaving": false }
-  ],
-  "updates": {
-    "mode": "manual",
-    "repository": "josemims31/telegram-download-manager",
-    "publicKey": "dqBBeCTFk4hiH8kUYc/Bgfm609x0JGJmiils4NvmTpA="
-  }
+  ]
 }

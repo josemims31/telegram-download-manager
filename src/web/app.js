@@ -22,8 +22,6 @@ let fileVisit = 0;
 let selectMode = false;
 let menuFiles;
 let deleteFiles;
-let updateState;
-let updateBusy = false;
 
 function element(tag, text, className) {
     const node = document.createElement(tag);
@@ -142,17 +140,13 @@ async function start() {
     $('version').textContent = session.version;
     syncAccount(session.account);
     fillDestinations();
-    $('current-release').textContent = session.version;
-    $('update-mode').textContent = t({ manual: '手动检查', check: '每日自动检查', install: '每日自动检查并安装' }[session.updateMode]);
-    $('check-update').disabled = !session.updateConfigured;
     renderPage();
 }
 
 function renderPage() {
     if (!session) return;
     const hash = location.hash.slice(1);
-    const destination = hash === 'updates' ? 'settings' : hash;
-    const page = Object.hasOwn(labels, destination) ? destination : 'queue';
+    const page = Object.hasOwn(labels, hash) ? hash : 'queue';
     if (page !== 'files') { fileVisit++; hideMenu(); }
     if (page !== 'queue') queueTransfers.clear();
     notice();
@@ -545,44 +539,5 @@ for (const [id, step] of [['telegram-logout', 'logout'], ['telegram-reset', 'res
         catch (e) { notice(e.message, true); }
     });
 }
-
-function paintUpdate(data) {
-    if (!session) return;
-    updateState = data;
-    $('update-result').textContent = t(
-        session.updateConfigured ? data.Message || '尚未检查。' : '在配置文件中填写 GitHub 仓库后即可检查更新。',
-        { version: data.Latest },
-    );
-    $('update-check-time').textContent = data.Checked ? t('上次检查 {time}', {time:data.Checked}) : '';
-    const install = $('install-update');
-    install.hidden = !(session.canInstall && data.Available && !data.Staged);
-    install.disabled = updateBusy;
-    install.textContent = t('安装 {version}', { version: data.Latest });
-    $('check-update').disabled = updateBusy || !session.updateConfigured || data.Staged;
-}
-async function readUpdate() {
-    try { paintUpdate(await request('/manage/update')); }
-    catch (e) { notice(e.message, true); }
-}
-async function runUpdate(route, body) {
-    if (updateBusy) return;
-    updateBusy = true;
-    paintUpdate(updateState || {});
-    try { paintUpdate(await request(route, body)); }
-    catch (e) {
-        await readUpdate();
-        notice(e.message, true);
-    } finally {
-        updateBusy = false;
-        paintUpdate(updateState || {});
-    }
-}
-$('check-update').addEventListener('click', () => runUpdate('/manage/update', {}));
-$('install-update').addEventListener('click', () => {
-    const version = updateState?.Latest;
-    if (version && window.confirm(t('安装 {version} 并重启服务？', { version }))) {
-        void runUpdate('/manage/update/install', { version });
-    }
-});
 
 void start();

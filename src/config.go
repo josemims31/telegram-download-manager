@@ -27,7 +27,6 @@ type Config struct {
 	LocalRoots          []string
 	AllowedClients      []string
 	Destinations        []Destination
-	Updates             UpdateConfig
 	DownloadThreads     int
 	ConcurrentDownloads int
 
@@ -76,82 +75,38 @@ func (cfg Config) stagingDir() string {
 	return filepath.Join(filepath.Dir(cfg.StateDir), "tmp")
 }
 
-type UpdateConfig struct {
-	Mode, Repository, PublicKey string
-	GitHubToken                 string
-}
-
 var shortID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
-var repoID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,38}/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$`)
 
-func readConfig(filename string, dest any, strict bool) error {
+func loadConfig(filename string, demo bool) (Config, error) {
+	var cfg Config
 	f, err := os.Open(filename)
 	if err != nil {
-		return err
+		return cfg, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Size() > 64<<10 {
-		return errors.New("配置文件必须是普通 JSON 文件，大小不能超过 64 KiB")
-	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-		return errors.New("配置含密码，请将其权限设为 0600")
-	}
-	reader := json.NewDecoder(io.LimitReader(f, 64<<10))
-	if strict {
-		reader.DisallowUnknownFields()
-	}
-	if err := reader.Decode(dest); err != nil {
-		return fmt.Errorf("配置解析失败：%w", err)
-	}
-	if reader.Decode(new(any)) != io.EOF {
-		return errors.New("配置只能包含一个 JSON 对象")
-	}
-	return nil
-}
-
-func resolveConfigPath(base, name string) string {
-	if filepath.IsAbs(name) {
-		return filepath.Clean(name)
-	}
-	return filepath.Join(base, name)
-}
-
-func resolveStateDir(base, name string) string {
-	if name == "" {
-		name = "state"
-	}
-	return resolveConfigPath(base, name)
-}
-
-// The launcher uses only these fields to locate and verify signed releases.
-// The selected application validates the rest with its own config schema.
-func loadLauncherConfig(filename string) (Config, error) {
-	var launch struct {
-		StateDir string
-		Updates  struct{ PublicKey string }
-	}
-	if err := readConfig(filename, &launch, false); err != nil {
-		return Config{}, err
-	}
-	base, err := filepath.Abs(filepath.Dir(filename))
-	if err != nil {
-		return Config{}, err
-	}
-	return Config{
-		StateDir: resolveStateDir(base, launch.StateDir),
-		Updates:  UpdateConfig{PublicKey: launch.Updates.PublicKey},
-	}, nil
-}
-
-func loadConfig(filename string, demo bool) (Config, error) {
-	var cfg Config
-	if err := readConfig(filename, &cfg, true); err != nil {
 		return cfg, err
 	}
+	if !info.Mode().IsRegular() || info.Size() > 64<<10 {
+		return cfg, errors.New("配置文件必须是普通 JSON 文件，大小不能超过 64 KiB")
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return cfg, errors.New("配置含密码，请将其权限设为 0600")
+	}
+	var input struct {
+		Config
+		Updates json.RawMessage // Allow existing installations to keep their configuration as-is.
+	}
+	reader := json.NewDecoder(io.LimitReader(f, 64<<10))
+	reader.DisallowUnknownFields()
+	if err := reader.Decode(&input); err != nil {
+		return cfg, fmt.Errorf("配置解析失败：%w", err)
+	}
+	if reader.Decode(new(any)) != io.EOF {
+		return cfg, errors.New("配置只能包含一个 JSON 对象")
+	}
+	cfg = input.Config
 	if cfg.Listen == "" {
 		cfg.Listen = "0.0.0.0:10007"
 		if demo {
@@ -169,9 +124,18 @@ func loadConfig(filename string, demo bool) (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
-	cfg.StateDir = resolveStateDir(base, cfg.StateDir)
+	resolve := func(name string) string {
+		if filepath.IsAbs(name) {
+			return filepath.Clean(name)
+		}
+		return filepath.Join(base, name)
+	}
+	if cfg.StateDir == "" {
+		cfg.StateDir = "state"
+	}
+	cfg.StateDir = resolve(cfg.StateDir)
 	for i, name := range cfg.LocalRoots {
-		cfg.LocalRoots[i] = resolveConfigPath(base, name)
+		cfg.LocalRoots[i] = resolve(name)
 	}
 	project := base
 	if filepath.Base(base) == "config" {
@@ -183,7 +147,7 @@ func loadConfig(filename string, demo bool) (Config, error) {
 	for i := range cfg.Destinations {
 		d := &cfg.Destinations[i]
 		if d.Type == "local" && d.Path != "" {
-			d.Path = resolveConfigPath(base, d.Path)
+			d.Path = resolve(d.Path)
 			if d.Path == defaultPath {
 				configuredDefaultID = d.ID
 			}
@@ -200,9 +164,6 @@ func loadConfig(filename string, demo bool) (Config, error) {
 		if _, _, err := net.ParseCIDR(network); err != nil {
 			return cfg, errors.New("allowedClients 需要使用 CIDR 网段")
 		}
-	}
-	if cfg.Updates.Mode == "" {
-		cfg.Updates.Mode = "manual"
 	}
 	if err := loadWebSettings(&cfg); err != nil {
 		return cfg, err
@@ -277,20 +238,6 @@ func validateConfig(cfg Config) error {
 			return fmt.Errorf("下载目录 %s 的位置重复", d.ID)
 		}
 		locations[loc], ids[d.ID] = true, true
-	}
-	if cfg.Updates.Mode != "manual" && cfg.Updates.Mode != "check" && cfg.Updates.Mode != "install" {
-		return errors.New("updates.mode 必须为 manual、check 或 install")
-	}
-	if cfg.Updates.Repository != "" && !repoID.MatchString(cfg.Updates.Repository) {
-		return errors.New("updates.repository 应填写 GitHub owner/repo")
-	}
-	if cfg.Updates.Mode == "install" {
-		if cfg.Updates.Repository == "" || !validUpdateKey(cfg.Updates.PublicKey) {
-			return errors.New("自动安装需要配置 GitHub 仓库和 Ed25519 公钥")
-		}
-		if runtime.GOOS != "linux" {
-			return errors.New("自动安装仅支持 Linux")
-		}
 	}
 	return nil
 }

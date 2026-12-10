@@ -38,7 +38,6 @@ type sessionStore struct {
 type dashboard struct {
 	cfg      Config
 	worker   *worker
-	update   *updater
 	password [32]byte
 	demo     bool
 	*sessionStore
@@ -47,8 +46,8 @@ type dashboard struct {
 	applying bool
 }
 
-func newDashboard(cfg Config, w *worker, u *updater, demo bool) *dashboard {
-	return &dashboard{cfg: cfg, worker: w, update: u, password: sha256.Sum256([]byte(cfg.WebPassword)), demo: demo,
+func newDashboard(cfg Config, w *worker, demo bool) *dashboard {
+	return &dashboard{cfg: cfg, worker: w, password: sha256.Sum256([]byte(cfg.WebPassword)), demo: demo,
 		sessionStore: &sessionStore{sessions: map[string]webSession{}}, reload: make(chan struct{}, 1)}
 }
 
@@ -96,9 +95,6 @@ func (d *dashboard) routes() http.Handler {
 	protected("GET /manage/download", d.file)
 	protected("GET /manage/thumbnail", d.file)
 	protected("POST /manage/files/delete", d.deleteFiles)
-	protected("GET /manage/update", d.updateInfo)
-	protected("POST /manage/update", d.checkUpdate)
-	protected("POST /manage/update/install", d.installUpdate)
 	protected("GET /manage/settings", d.getSettings)
 	protected("PUT /manage/settings", d.putSettings)
 	protected("GET /manage/local-folders", d.localFolders)
@@ -224,8 +220,7 @@ func (d *dashboard) state(w http.ResponseWriter, r *http.Request) {
 	for _, target := range d.cfg.Destinations {
 		list = append(list, publicDestination{target.ID, target.Name, target.Type})
 	}
-	respond(w, 200, map[string]any{"csrf": s.CSRF, "destinations": list, "account": d.worker.source.state(), "version": version, "demo": d.demo,
-		"updateMode": d.cfg.Updates.Mode, "updateConfigured": d.cfg.Updates.Repository != ""})
+	respond(w, 200, map[string]any{"csrf": s.CSRF, "destinations": list, "account": d.worker.source.state(), "version": version, "demo": d.demo})
 }
 
 type taskView struct {
@@ -529,35 +524,4 @@ func (d *dashboard) deleteFiles(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	respond(w, 200, map[string]any{"deleted": deleted, "failed": failed})
-}
-
-func (d *dashboard) updateInfo(w http.ResponseWriter, r *http.Request) {
-	respond(w, 200, d.update.status())
-}
-func (d *dashboard) checkUpdate(w http.ResponseWriter, r *http.Request) {
-	var body struct{}
-	if !readJSON(w, r, &body) {
-		return
-	}
-	if err := d.update.check(r.Context(), false, ""); err != nil {
-		problem(w, 400, err)
-		return
-	}
-	respond(w, 200, d.update.status())
-}
-
-func (d *dashboard) installUpdate(w http.ResponseWriter, r *http.Request) {
-	var body struct{ Version string }
-	if !readJSON(w, r, &body) {
-		return
-	}
-	if d.demo || !releaseTag.MatchString(body.Version) || !newer(body.Version, version) {
-		problem(w, http.StatusBadRequest, errors.New("请选择检查到的较新版本。"))
-		return
-	}
-	if err := d.update.check(r.Context(), true, body.Version); err != nil {
-		problem(w, http.StatusBadRequest, err)
-		return
-	}
-	respond(w, http.StatusAccepted, d.update.status())
 }

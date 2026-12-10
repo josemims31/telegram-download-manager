@@ -92,7 +92,6 @@ The installer creates `config/config.json` from the [configuration template](con
 | `concurrentDownloads` | Max files downloaded simultaneously, from 1 to 5. Defaults to 5. Also available under **Settings → Download**. |
 | `localRoots` | Local roots available in the web folder picker. When empty, the picker uses the configured local download directories. |
 | `allowedClients` | Optional list of CIDR ranges allowed to access the dashboard. |
-| `updates` | Modes are `manual`, `check`, and `install`. The two automatic modes check every 24 hours. |
 
 Example destination list
 
@@ -106,7 +105,7 @@ Example destination list
 
 For SMB, create the share and target folder first. For WebDAV, create the target directory and grant `PROPFIND`, `PUT`, and `MOVE` permissions. WebDAV uses HTTPS by default and rejects redirects. Enable `allowPlainHTTP: true` for a specific destination when it requires HTTP. WebDAV uploads begin after the download finishes.
 
-Telegram API credentials, destinations, and update policy saved in the dashboard are written to `stateDir/web-settings.json` with mode 0600. Saving settings reloads the service and resumes pending tasks. Manage the admin password, bind address, allowed network ranges, and update signing public key in the main configuration file. To switch languages, open **Settings → Language**.
+Telegram API credentials, destinations, and download settings saved in the dashboard are written to `stateDir/web-settings.json` with mode 0600. Saving settings reloads them and resumes pending tasks. Set the admin password, bind address, and allowed network ranges in the main configuration file. To switch languages, open **Settings → Language**.
 
 To change the listen address, port, or password, edit `/opt/telegram-download-manager/config/config.json` and run `sudo systemctl restart tdm`.
 
@@ -114,14 +113,12 @@ To change the listen address, port, or password, edit `/opt/telegram-download-ma
 |---|---|
 | `src/` | Application source and web assets in the GitHub repository |
 | `config/` | Configuration template and instance configuration |
-| `data/state/` | Database, Telegram session, and application updates |
+| `data/state/` | Database, Telegram session, and dashboard settings |
 | `tmp/` | Local staging files for pending transfers |
 | `data/downloads/` | Default local download destination |
 | `/etc/systemd/system/tdm.service` | System service and boot entry |
 
 Under **Settings → Download destinations → Edit**, enable **Stage locally before saving** for individual local or SMB destinations. Mount the NFS share before adding it as a local destination in the dashboard. For file-based configuration, set `requireNetworkMount: true` to fail downloads when the network mount is unavailable. WebDAV always stages locally. In the config file, use `stageBeforeSaving: true` on a destination. Staging files go in `tmp/` beside `data/` and `config/`. The service removes them after all destinations are saved and numbers duplicate file names. If a destination write fails, retrying can reuse the complete staged file.
-
-For existing installations, rerun the install command to create `tmp/` and grant the service write access. The web updater updates the executable.
 
 When you add a local destination or change its path, the dashboard tests write access as the service account. If the test fails, it shows the reason and relevant permission commands or systemd settings.
 
@@ -129,25 +126,13 @@ The service uses a dedicated system account. To write to another local destinati
 
 ### Preview
 
-Run `tdm serve --config preview.json --demo` with a separate configuration file to preview the dashboard on loopback. The demo provides local sample files, chats, and tasks. Set `telegram.apiID` to `0` and leave `updates.repository` empty in the demo configuration.
+Run `tdm serve --config preview.json --demo` with a separate configuration file to preview the dashboard on loopback. The demo provides local sample files, chats, and tasks. Set `telegram.apiID` to `0` in the demo configuration.
 
 ## Updates
 
-Open **Settings → Software updates** for manual checks, daily checks, or daily checks with automatic installation. Public GitHub releases and assets are readable anonymously, so leave `updates.githubToken` blank. For a private repository, set a token with read-only Contents permission on that repository.
+Rerun the [installation command](#one-command-installation) in the server terminal to update. The installer selects and verifies the signed package for the machine, replaces the executable, and restarts `tdm`. It preserves the existing configuration, Telegram sign-in sessions, and downloads.
 
-Signed builds are available for Linux x86-64 and ARM64. The installer and web updater select the build for the current machine. The installer and the configuration template set the repository and signing public key. See the `updates` block in the main configuration file.
-
-```json
-"updates": {
-  "mode": "manual",
-  "repository": "josemims31/telegram-download-manager",
-  "publicKey": "dqBBeCTFk4hiH8kUYc/Bgfm609x0JGJmiils4NvmTpA="
-}
-```
-
-After adding the signing public key, run `sudo systemctl restart tdm` to load it. Then select and save **Check and install daily** in the dashboard. You can also select **Check now** and install the version it finds. Installation verifies the signature, version, architecture, size, and hash before restarting the service. If the new version fails its startup checks, the service rolls back.
-
-If you originally installed v0.1.15 or earlier with the installer, run the [installation command](#one-command-installation) once to refresh the launcher. You can then continue updating from the dashboard. Rerunning the installer preserves your configuration, sign-in sessions, and downloads.
+Run `/opt/telegram-download-manager/tdm version` to confirm the installed version.
 
 ## Uninstall
 

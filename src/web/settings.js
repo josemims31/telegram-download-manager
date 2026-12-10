@@ -152,15 +152,6 @@
             settings.destinations.forEach(addRow);
             $('download-threads').value = settings.downloadThreads || 8;
             $('concurrent-downloads').value = settings.concurrentDownloads || 5;
-            const mode = $('settings-update-mode');
-            mode.value = settings.updateMode;
-            mode.querySelector('option[value="install"]').disabled = !settings.canInstall;
-            const hint = $('update-install-prerequisites');
-            hint.textContent = (settings.installPrerequisites || []).map(message => t(message)).join(' ');
-            hint.hidden = !hint.textContent;
-            session.canInstall = settings.canInstall;
-            $('update-mode').textContent = t(mode.selectedOptions[0]?.textContent);
-            await readUpdate();
         } catch (err) {
             notice(err.message, true);
         }
@@ -180,7 +171,6 @@
                     const saved = current.destinations[i];
                     return saved.ID !== row.ID || !!saved.StageBeforeSaving !== row.StageBeforeSaving;
                 })) continue;
-                if (params.UpdateMode && current.updateMode !== params.UpdateMode) continue;
                 if (params.DownloadThreads && current.downloadThreads !== params.DownloadThreads) continue;
                 if (params.ConcurrentDownloads && current.concurrentDownloads !== params.ConcurrentDownloads) continue;
                 if (i < 3) continue;
@@ -214,7 +204,6 @@
         });
         await save({ Destinations: destinations });
     });
-    submit($('settings-updates'), async () => save({ UpdateMode: $('settings-update-mode').value }));
     submit($('settings-download'), async form => save({
         DownloadThreads: Number(form.get('threads')), ConcurrentDownloads: Number(form.get('files')),
     }));

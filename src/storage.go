@@ -422,3 +422,22 @@ func (f *smbFile) Close() error {
 	defer cancel()
 	return f.file.Close(op)
 }
+
+func atomicFile(name string, data []byte, perm os.FileMode) error {
+	file, err := os.CreateTemp(filepath.Dir(name), ".write-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if err = file.Chmod(perm); err == nil {
+		_, err = file.Write(data)
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	err = errors.Join(err, file.Close())
+	if err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), name)
+}

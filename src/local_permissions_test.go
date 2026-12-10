@@ -22,7 +22,6 @@ func TestNewLocalDestinationProbesAndCleans(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.LocalRoots = []string{base}
-	cfg.Updates.Mode = "manual"
 	test := dashboard{cfg: cfg}
 	dests := append(cfg.Destinations, Destination{ID: "new", Name: "New", Type: "local", Path: path})
 	body, err := json.Marshal(map[string]any{"Destinations": dests})
