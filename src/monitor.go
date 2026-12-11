@@ -450,25 +450,59 @@ func publicMonitorRef(ref string) string {
 func (d *dashboard) listMonitors(w http.ResponseWriter, r *http.Request) {
 	type view struct {
 		Key, Title, Error, Kind string
+		Account, AccountName    string
 		Targets, MediaTypes     []string
 		DeleteAfter, Broadcast  bool
 	}
 	result := make([]view, 0)
-	source := d.telegramAccount(r.URL.Query().Get("account"))
-	if source == nil {
-		problem(w, 404, errLogin)
+	if d.demo {
+		respond(w, 200, result)
 		return
 	}
-	state := source.state()
-	if state.Step == "ready" && !d.demo {
-		rules, err := d.worker.queue.monitors(r.Context(), state.ID)
+	keys := r.URL.Query()
+	accounts := d.accountViews()
+	if keys.Get("all") != "1" {
+		key := keys.Get("account")
+		if key == "" {
+			key = primaryAccount
+		}
+		idx := slices.IndexFunc(accounts, func(a accountView) bool { return a.Key == key })
+		if idx < 0 {
+			problem(w, 404, errLogin)
+			return
+		}
+		accounts = accounts[idx : idx+1]
+		if accounts[0].Step != "ready" {
+			respond(w, 200, result)
+			return
+		}
+	}
+	// An account can be signed out from one slot and signed into another.
+	// Prefer its active slot and list each owner's rules once.
+	active := make(map[int64]string, len(accounts))
+	for _, account := range accounts {
+		if account.ID != 0 {
+			active[account.ID] = account.Key
+		}
+	}
+	seen := make(map[int64]bool, len(accounts))
+	for _, account := range accounts {
+		owner := account.monitorOwner
+		if key := active[owner]; owner == 0 || seen[owner] || key != "" && key != account.Key {
+			continue
+		}
+		seen[owner] = true
+		rules, err := d.worker.queue.monitors(r.Context(), owner)
 		if err != nil {
 			problem(w, 500, errors.New("读取自动下载设置失败"))
 			return
 		}
 		for _, rule := range rules {
-			result = append(result, view{rule.Peer.key(), rule.Peer.Title, rule.LastError, rule.Peer.Kind,
-				rule.Targets, rule.MediaTypes, rule.DeleteAfter, rule.Peer.Broadcast})
+			result = append(result, view{
+				Key: rule.Peer.key(), Title: rule.Peer.Title, Error: rule.LastError, Kind: rule.Peer.Kind,
+				Account: account.Key, AccountName: account.DisplayName, Targets: rule.Targets,
+				MediaTypes: rule.MediaTypes, DeleteAfter: rule.DeleteAfter, Broadcast: rule.Peer.Broadcast,
+			})
 		}
 	}
 	respond(w, 200, result)

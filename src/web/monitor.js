@@ -8,7 +8,11 @@
     let loading = 0;
 
     function available() {
-        return activePage === 'account' && session?.account?.Step === 'ready' && !session.demo;
+        return activePage === 'account' && session && !session.demo;
+    }
+
+    function updateAddButton() {
+        add.disabled = session?.account?.Step !== 'ready' || !!list.querySelector('.monitor-draft');
     }
 
     function peerLabel(kind, broadcast) {
@@ -17,17 +21,17 @@
 
     async function load() {
         const id = ++loading;
-        const owner = accountKey;
         panel.hidden = !available();
         if (panel.hidden) {
             list.replaceChildren();
             return;
         }
+        updateAddButton();
         try {
-            const rules = await request(accountURL('/manage/monitors', owner));
+            const rules = await request('/manage/monitors?all=1');
             if (id !== loading || !available()) return;
             list.replaceChildren(...rules.map(rule => row(rule)));
-            add.disabled = false;
+            updateAddButton();
             if (!rules.length) list.append(element('p', t('暂无自动下载会话'), 'muted'));
         } catch (err) {
             if (id === loading && available()) notice(err.message, true);
@@ -35,9 +39,12 @@
     }
 
     function row(rule, draft = false) {
-        const owner = accountKey;
+        const owner = rule.Account;
+        const account = session.accounts.find(item => item.Key === owner);
+        const editable = account?.Step === 'ready';
         const box = element('div', undefined, 'destination-row monitor-row');
         box.classList.toggle('monitor-draft', draft);
+        box.dataset.account = owner;
         box.dataset.key = rule.Key;
         const summary = element('div', undefined, 'destination-summary');
         const details = element('div', undefined, 'destination-details');
@@ -45,16 +52,17 @@
         const selected = targetIDs.map(id => session.destinations.find(d => d.ID === id)?.Name || id);
         const selectedTypes = rule.MediaTypes ?? Object.keys(mediaTypes);
         const enabled = selected.length > 0 && selectedTypes.length > 0;
-        const sourceType = peerLabel(rule.Kind, rule.Broadcast);
-        details.append(element('strong', rule.Title), element('span', [sourceType, selected.join('、')].filter(Boolean).join(' · '), 'muted'));
+        const description = [rule.AccountName || accountDisplayName(account), rule.Title,
+            peerLabel(rule.Kind, rule.Broadcast), selected.join('、')];
         if (rule.MediaTypes?.length) {
-            details.append(element('span', rule.MediaTypes.map(kind => t(mediaTypes[kind])).join('、'), 'muted'));
+            description.push(rule.MediaTypes.map(kind => t(mediaTypes[kind])).join('、'));
         }
-        if (!enabled) details.append(element('span', t('不自动下载'), 'muted'));
-        if (enabled && rule.DeleteAfter) details.append(element('span', t('下载后删除原消息'), 'muted'));
+        if (!enabled) description.push(t('不自动下载'));
+        if (enabled && rule.DeleteAfter) description.push(t('下载后删除原消息'));
+        details.append(element('span', description.filter(Boolean).join('·')));
         const actions = element('div', undefined, 'destination-actions');
         const editor = element('form', undefined, 'destination-editor');
-        editor.id = 'monitor-editor-' + encodeURIComponent(rule.Key);
+        editor.id = 'monitor-editor-' + encodeURIComponent(owner) + '-' + encodeURIComponent(rule.Key);
         editor.hidden = !draft;
         const edit = button(t(draft ? '收起' : '编辑'), () => {
             editor.hidden = !editor.hidden;
@@ -66,7 +74,7 @@
         const remove = button(t('移除会话'), async () => {
             if (draft) {
                 box.remove();
-                add.disabled = false;
+                updateAddButton();
                 if (!list.querySelector('.monitor-row')) list.append(element('p', t('暂无自动下载会话'), 'muted'));
                 return;
             }
@@ -79,6 +87,8 @@
                 remove.disabled = false;
             }
         }, 'danger');
+        edit.disabled = !editable;
+        remove.disabled = !editable;
         actions.append(edit, remove);
         summary.append(details, actions);
         box.append(summary);
@@ -144,7 +154,8 @@
         try {
             const items = await request(accountURL('/manage/dialogs?picker=monitor', owner));
             if (!available() || owner !== accountKey) return;
-            const picked = new Set(Array.from(list.querySelectorAll('.monitor-row'), el => el.dataset.key));
+            const picked = new Set(Array.from(list.querySelectorAll('.monitor-row'))
+                .filter(el => el.dataset.account === owner).map(el => el.dataset.key));
             const search = $('monitor-search');
             const options = $('monitor-options');
             const dialog = $('monitor-picker');
@@ -153,7 +164,8 @@
             const choose = (key, title, kind, broadcast) => {
                 const targets = session.destinations.slice(0, 1).map(dest => dest.ID);
                 if (!list.querySelector('.monitor-row')) list.replaceChildren();
-                list.append(row({ Key: key, Title: title, Kind: kind, Broadcast: broadcast, Targets: targets, DeleteAfter: false }, true));
+                list.append(row({ Account: owner, Key: key, Title: title, Kind: kind, Broadcast: broadcast,
+                    Targets: targets, DeleteAfter: false }, true));
                 add.disabled = true;
                 dialog.close();
             };
@@ -180,10 +192,11 @@
         } catch (err) {
             if (available()) notice(err.message, true);
         } finally {
-            add.disabled = false;
+            updateAddButton();
         }
     });
 
     document.addEventListener('account-monitors', load);
+    document.addEventListener('monitor-account-selected', updateAddButton);
     if (available()) void load();
 })();

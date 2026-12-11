@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -78,6 +79,44 @@ func TestAccountRulesAndLinkSelectionsRemainIndependent(t *testing.T) {
 	raw, _ := json.Marshal(saved)
 	if err != nil || string(raw) != `{"accounts":[],"targets":[]}` {
 		t.Fatalf("cleared selection did not persist: %s %v", raw, err)
+	}
+}
+
+func TestAllMonitorRulesShowOwnersAfterLogout(t *testing.T) {
+	cfg, q := fixture(t)
+	ctx := t.Context()
+	identityFile := filepath.Join(cfg.StateDir, "telegram.profile.json")
+	first := &account{identityPath: identityFile}
+	first.rememberIdentity(accountIdentity{ID: 10, Name: "@first_user"})
+	reopened, err := newAccount(ctx, cfg, newMonitorUpdates())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view := reopened.view(primaryAccount); view.ID != 0 || view.DisplayName != "@first_user" || view.monitorOwner != 10 {
+		t.Fatalf("cached identity changed login state or was lost: %+v", view)
+	}
+	second := &account{client: &gotd.Client{}, profile: AccountState{Step: "ready", Label: "Second", ID: 20}}
+	w := newWorker(cfg, q, reopened)
+	w.accounts = &telegramAccounts{items: map[string]*account{primaryAccount: reopened, "second": second}}
+	d := newDashboard(cfg, w, false)
+	for _, id := range []int64{10, 20} {
+		rule := channelMonitor{Owner: id, Revision: newID(),
+			monitorOptions: monitorOptions{Peer: Peer{Kind: "channel", ID: 19, Title: "收藏2"}, Targets: []string{"local"}}}
+		if saved, err := q.putMonitor(ctx, rule, "", false); err != nil || !saved {
+			t.Fatal(saved, err)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/manage/monitors?all=1", nil)
+	reply := httptest.NewRecorder()
+	d.listMonitors(reply, req)
+	var rules []struct{ Account, AccountName, Key string }
+	if err := json.Unmarshal(reply.Body.Bytes(), &rules); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Code != http.StatusOK || len(rules) != 2 ||
+		rules[0].Account != primaryAccount || rules[0].AccountName != "@first_user" ||
+		rules[1].Account != "second" || rules[1].AccountName != "Second" || rules[0].Key != rules[1].Key {
+		t.Fatalf("incorrect aggregate rules: %d %s", reply.Code, reply.Body.String())
 	}
 }
 

@@ -122,11 +122,11 @@
         </section>
 
         <section id="page-account" data-page="account" hidden>
-          <div class="panel input-panel">
-            <label for="telegram-account-select">管理账号</label>
-            <div class="field-row">
-              <select id="telegram-account-select"></select>
+          <div class="panel input-panel settings-card">
+            <div id="telegram-account-buttons" class="account-picker" role="group" aria-label="管理账号"></div>
+            <div class="account-actions">
               <button id="telegram-add-account" type="button">添加账号</button>
+              <button id="telegram-logout" class="danger" type="button">退出登录</button>
             </div>
             <p id="telegram-account"></p>
             <a href="#settings" id="telegram-setup">设置 Telegram API</a>
@@ -136,10 +136,7 @@
               <p id="telegram-password-hint" class="muted" hidden></p>
               <button id="telegram-submit" class="primary" type="submit">继续</button>
             </form>
-            <div class="account-actions">
-              <button id="telegram-reset" type="button" hidden>重新开始</button>
-              <button id="telegram-logout" class="danger" type="button" hidden>退出 Telegram 账号</button>
-            </div>
+            <button id="telegram-reset" type="button" hidden>重新开始</button>
           </div>
           <div id="channel-monitors" class="panel input-panel settings-card" hidden>
             <h2>自动下载会话</h2>

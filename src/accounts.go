@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,8 +17,41 @@ import (
 const primaryAccount = "primary"
 
 type accountView struct {
-	Key string
+	Key, DisplayName string
 	AccountState
+	monitorOwner int64
+}
+
+// Keep the last verified identity for display and read-only rule listing while
+// signed out. Request authorization and task execution still use AccountState.
+type accountIdentity struct {
+	ID   int64
+	Name string
+}
+
+func (a *account) view(key string) accountView {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	state := a.stateLocked()
+	identity := a.identity
+	if state.ID != 0 && (state.ID != identity.ID || identity.Name == "") {
+		identity = accountIdentity{state.ID, state.Label}
+	}
+	return accountView{Key: key, DisplayName: identity.Name, AccountState: state, monitorOwner: identity.ID}
+}
+
+// The caller holds the account lock.
+func (a *account) rememberIdentity(identity accountIdentity) {
+	if a.identity == identity {
+		return
+	}
+	a.identity = identity
+	if a.identityPath != "" {
+		data, _ := json.Marshal(identity)
+		if err := atomicFile(a.identityPath, data, 0600); err != nil {
+			log.Print("无法保存 Telegram 账号显示信息")
+		}
+	}
 }
 
 // The primary account keeps its original files so upgrades preserve its login.
@@ -78,7 +113,7 @@ func (a *telegramAccounts) views() []accountView {
 	defer a.mu.RUnlock()
 	views := make([]accountView, 0, len(a.items))
 	for key, source := range a.items {
-		views = append(views, accountView{key, source.state()})
+		views = append(views, source.view(key))
 	}
 	slices.SortFunc(views, func(l, r accountView) int {
 		if l.Key == r.Key {
@@ -125,7 +160,7 @@ func (a *telegramAccounts) add(w *worker) (accountView, error) {
 	}
 	source := a.items[key]
 	a.startMonitor(w, source)
-	return accountView{key, source.state()}, nil
+	return source.view(key), nil
 }
 
 func (a *telegramAccounts) login(ctx context.Context, source *account, step, value string) error {

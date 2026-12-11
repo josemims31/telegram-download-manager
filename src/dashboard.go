@@ -456,7 +456,8 @@ func (d *dashboard) accountViews() []accountView {
 	if d.worker.accounts != nil {
 		return d.worker.accounts.views()
 	}
-	return []accountView{{primaryAccount, d.worker.source.state()}}
+	state := d.worker.source.state()
+	return []accountView{{Key: primaryAccount, DisplayName: state.Label, AccountState: state, monitorOwner: state.ID}}
 }
 
 func (d *dashboard) getAccount(w http.ResponseWriter, r *http.Request) {
@@ -505,6 +506,14 @@ func (d *dashboard) account(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		problem(w, 400, err)
+		return
+	}
+	if a, ok := source.(*account); ok {
+		key := input.Account
+		if key == "" {
+			key = primaryAccount
+		}
+		respond(w, 200, a.view(key))
 		return
 	}
 	respond(w, 200, source.state())

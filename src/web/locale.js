@@ -10,6 +10,7 @@ const english = {
     'Telegram 消息链接': 'Telegram message links', '下载目录': 'Download destinations',
     '下载账号': 'Download accounts', '管理账号': 'Manage account', '添加账号': 'Add account',
     '主账号': 'Primary account', '账号 {number}': 'Account {number}', '重新连接中': 'Reconnecting',
+    '已登录': 'Signed in', '已注销': 'Signed out', '退出登录': 'Sign out', '未命名账号': 'Unnamed account',
     '未登录': 'Signed out', '请选择至少一个 Telegram 账号': 'Select at least one Telegram account.',
     '请选择已登录且在线的 Telegram 账号': 'Select Telegram accounts that are signed in and online.',
     '请选择有效的 Telegram 账号': 'Select valid Telegram accounts.',

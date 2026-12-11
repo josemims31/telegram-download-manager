@@ -189,6 +189,7 @@
         });
         applyLanguage($('language').value);
         queueFingerprint = '';
+        fillAccountButtons();
         syncAccount(session.account);
         $('title').textContent = t(labels.settings);
         form.elements['api-hash'].placeholder = settings?.hasAPIHash ? t('已设置，留空则保留') : '';

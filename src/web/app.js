@@ -113,6 +113,26 @@ function accountName(account, index) {
     return account.Label ? [account.Label, label].join(' · ') : label;
 }
 
+function accountDisplayName(account) {
+    return account?.DisplayName || account?.Label || t('未命名账号');
+}
+
+function fillAccountButtons() {
+    const group = $('telegram-account-buttons');
+    const focused = group.contains(document.activeElement) ? document.activeElement.dataset.account : null;
+    const buttons = session.accounts.map(account => {
+        const pick = button('', () => applyAccounts(session.accounts, account.Key));
+        pick.dataset.account = account.Key;
+        pick.setAttribute('aria-pressed', String(account.Key === accountKey));
+        const signedIn = ['ready', 'offline'].includes(account.Step);
+        pick.append(element('span', accountDisplayName(account)),
+            element('span', t(signedIn ? '已登录' : '已注销'), 'account-button-status'));
+        return pick;
+    });
+    group.replaceChildren(...buttons);
+    if (focused) buttons.find(pick => pick.dataset.account === focused)?.focus();
+}
+
 function fillLinkAccounts() {
     const rows = session.accounts.map((account, index) => {
         const label = element('label');
@@ -142,12 +162,18 @@ function applyAccounts(accounts, key = accountKey, force = false) {
     accountKey = next.Key;
     session.accounts = accounts;
     if (listChanged) {
-        $('telegram-account-select').replaceChildren(...accounts.map((a, i) => new Option(accountName(a, i), a.Key)));
+        fillAccountButtons();
         fillLinkAccounts();
     }
-    $('telegram-account-select').value = accountKey;
-    $('telegram-add-account').hidden = session.demo || next.Step === 'config';
+    for (const pick of $('telegram-account-buttons').children) {
+        pick.setAttribute('aria-pressed', String(pick.dataset.account === accountKey));
+    }
+    $('telegram-add-account').hidden = session.demo;
+    $('telegram-add-account').disabled = next.Step === 'config';
     if (changed || force) syncAccount(next);
+    if (activePage === 'account' && (changed || listChanged)) {
+        document.dispatchEvent(new Event(listChanged ? 'account-monitors' : 'monitor-account-selected'));
+    }
 }
 
 function selectedLinkPreferences() {
@@ -176,12 +202,12 @@ function syncAccount(account) {
     session.account = account;
     $('account-status').textContent = account.Label || t('Telegram 未登录');
     const descriptions = {
-        ready: t('{name} 已登录', { name: account.Label }),
         offline: t('正在重新连接 Telegram。'),
         config: t('请先填写 Telegram API ID 和 API Hash，然后登录 Telegram。'),
         code: '输入 Telegram 发送的验证码。',
         password: '此账号已启用两步验证，请输入 Telegram 密码。',
     };
+    $('telegram-account').hidden = account.Step === 'ready';
     $('telegram-account').textContent = t(descriptions[account.Step] || '用你的 Telegram 账号登录。');
     const hint = $('telegram-password-hint');
     hint.hidden = account.Step !== 'password' || !account.PasswordHint;
@@ -189,7 +215,8 @@ function syncAccount(account) {
     $('telegram-setup').hidden = account.Step !== 'config' && !session.demo;
     $('telegram-login').hidden = session.demo || ['ready', 'config', 'offline'].includes(account.Step);
     $('telegram-reset').hidden = session.demo || !['code', 'password'].includes(account.Step);
-    $('telegram-logout').hidden = session.demo || account.Step !== 'ready';
+    $('telegram-logout').hidden = session.demo;
+    $('telegram-logout').disabled = account.Step !== 'ready';
     const form = $('telegram-login');
     const field = $('telegram-value');
     form.dataset.step = ['code', 'password'].includes(account.Step) ? account.Step : 'phone';
@@ -199,7 +226,6 @@ function syncAccount(account) {
     field.inputMode = form.dataset.step === 'code' ? 'numeric' : 'text';
     field.placeholder = form.dataset.step === 'phone' ? '+8613800000000' : '';
     $('telegram-submit').textContent = t(form.dataset.step === 'phone' ? '发送验证码' : '继续');
-    if (activePage === 'account') document.dispatchEvent(new Event('account-monitors'));
 }
 
 async function start() {
@@ -623,7 +649,6 @@ submit($('telegram-login'), async data => {
     const result = await request('/manage/account', { account: key, step: $('telegram-login').dataset.step, value: data.get('value') });
     applyAccounts(session.accounts.map(a => a.Key === key ? { Key: key, ...result } : a));
 });
-$('telegram-account-select').addEventListener('change', event => applyAccounts(session.accounts, event.target.value));
 $('telegram-add-account').addEventListener('click', async () => {
     const add = $('telegram-add-account');
     add.disabled = true;

@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -243,6 +244,8 @@ type account struct {
 	mu              sync.RWMutex
 	client          *gotd.Client
 	profile         AccountState
+	identity        accountIdentity
+	identityPath    string
 	phone, codeHash string
 	expires         time.Time
 	known           map[string]Peer
@@ -325,7 +328,13 @@ func (a *account) transferSlots(ctx context.Context, c *gotd.Client, dc int, siz
 
 func newAccount(ctx context.Context, cfg Config, changes *monitorUpdates) (*account, error) {
 	a := &account{known: map[string]Peer{}, gate: make(chan struct{}, 1), floodPath: filepath.Join(cfg.StateDir, "telegram.wait"),
-		apiID: int(cfg.Telegram.APIID), monitorUpdates: changes}
+		apiID: int(cfg.Telegram.APIID), monitorUpdates: changes, identityPath: filepath.Join(cfg.StateDir, "telegram.profile.json")}
+	if raw, err := os.ReadFile(a.identityPath); err == nil {
+		var identity accountIdentity
+		if json.Unmarshal(raw, &identity) == nil {
+			a.identity = identity
+		}
+	}
 	if cfg.Telegram.APIID == 0 {
 		a.profile.Step = "config"
 		return a, nil
@@ -398,6 +407,10 @@ func (a *account) run(ctx context.Context, cfg Config, s *privateSession) {
 func (a *account) state() AccountState {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	return a.stateLocked()
+}
+
+func (a *account) stateLocked() AccountState {
 	if a.client == nil && a.profile.Step == "ready" {
 		return AccountState{Label: a.profile.Label, Step: "offline", ID: a.profile.ID}
 	}
@@ -441,6 +454,11 @@ func (a *account) refreshAuth(ctx context.Context, c *gotd.Client) {
 		if a.profile.Label == "" {
 			a.profile.Label = "Telegram 账号"
 		}
+		name := a.profile.Label
+		if s.User.Username != "" {
+			name = "@" + s.User.Username
+		}
+		a.rememberIdentity(accountIdentity{a.profile.ID, name})
 		// This also covers an account signed in after the connection became ready.
 		a.monitorUpdates.notify("", 0)
 	} else if a.profile.Step == "ready" {

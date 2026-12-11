@@ -404,13 +404,6 @@ progress {
     align-items: center;
     gap: 8px
 }
-#telegram-account-select {
-    min-width: 0;
-    flex: 1;
-}
-#telegram-add-account {
-    flex-shrink: 0;
-}
 .fields {
     display: grid;
     grid-template-columns: repeat(2,minmax(0,1fr));
@@ -602,8 +595,34 @@ dialog::backdrop {
 }
 .account-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     margin-top: 12px
+}
+.account-picker {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px
+}
+.account-picker button {
+    display: grid;
+    justify-items: start;
+    gap: 2px;
+    min-width: 0;
+    max-width: 100%;
+    padding: 8px 10px;
+    line-height: 1.35;
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere
+}
+.account-picker button[aria-pressed="true"] {
+    background: var(--pale);
+    border-color: #83b9dc
+}
+.account-picker .account-button-status {
+    color: var(--muted);
+    font-size: .8rem
 }
 .sr-only {
     position: absolute;
