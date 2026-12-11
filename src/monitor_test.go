@@ -327,6 +327,43 @@ func TestDocumentMediaType(t *testing.T) {
 	}
 }
 
+func TestVideoNameFromFirstCaptionLine(t *testing.T) {
+	for _, tc := range []struct {
+		name, mime, filename, caption, want string
+	}{
+		{"first hashtag and normalized spaces", "video/mp4", "clip.MP4",
+			"动画更新 #凡人修仙传 #4K  第 203 集   评论区 1080P\r\n跳过片头 02:22",
+			"#凡人修仙传 #4K 第 203 集 评论区 1080P.MP4"},
+		{"later hashtags leave the original name", "video/mp4", "original  clip.mp4",
+			"说明\n#第二行", "original  clip.mp4"},
+		{"missing attachment name uses the inferred extension", "video/mp4", "",
+			"#视频", "#视频"},
+		{"other attachments keep their names", "application/pdf", "original.pdf",
+			"#新名字", "original.pdf"},
+		{"unsafe path characters still get sanitized", "video/mp4", "clip.mp4",
+			"#a/b:c", "#a_b_c.mp4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := &tg.Document{MimeType: tc.mime}
+			if tc.filename != "" {
+				doc.Attributes = []tg.DocumentAttributeClass{&tg.DocumentAttributeFilename{FileName: tc.filename}}
+			}
+			message := &tg.Message{ID: 203,
+				Media: &tg.MessageMediaDocument{Document: doc}}
+			want := tc.want
+			if tc.filename == "" {
+				baseline, _, _ := describeMedia(message)
+				want += strings.TrimPrefix(baseline.Name, "telegram-203")
+			}
+			message.Message = tc.caption
+			media, _, _ := describeMedia(message)
+			if media.Name != want {
+				t.Fatalf("file name = %q, want %q", media.Name, want)
+			}
+		})
+	}
+}
+
 func TestChannelMonitorDeletesOnlyCompletedMessage(t *testing.T) {
 	cfg, q := fixture(t, Destination{ID: "second", Name: "Second", Type: "local", Path: t.TempDir()})
 	ctx := context.Background()

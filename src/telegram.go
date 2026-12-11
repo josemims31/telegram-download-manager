@@ -841,7 +841,19 @@ func describeMedia(m *tg.Message) (Media, tg.InputFileLocationClass, int) {
 				name += types[0]
 			}
 		}
-		return Media{Name: assetName(name, m.ID), Size: doc.Size, MediaType: documentMediaType(doc, name)}, doc.AsInputDocumentFileLocation(""), doc.DCID
+		kind := documentMediaType(doc, name)
+		name = assetName(name, m.ID)
+		if kind == "video" {
+			line := m.Message
+			if end := strings.IndexAny(line, "\r\n"); end >= 0 {
+				line = line[:end]
+			}
+			if start := strings.IndexByte(line, '#'); start >= 0 {
+				title := strings.Join(strings.Fields(line[start:]), " ")
+				name = assetName(title+filepath.Ext(name), m.ID)
+			}
+		}
+		return Media{Name: name, Size: doc.Size, MediaType: kind}, doc.AsInputDocumentFileLocation(""), doc.DCID
 	case *tg.MessageMediaPhoto:
 		photo, ok := raw.Photo.(*tg.Photo)
 		if !ok || raw.TTLSeconds > 0 {
