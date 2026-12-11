@@ -18,6 +18,7 @@ import (
 	"github.com/gotd/td/bin"
 	gotd "github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 )
 
 func TestAccountRulesAndLinkSelectionsRemainIndependent(t *testing.T) {
@@ -149,7 +150,7 @@ func TestTwoAccountsConcurrentlyReadDistinctPartsOfOneFile(t *testing.T) {
 			out.(*tg.UploadFileBox).File = &tg.UploadFile{Bytes: data[req.Offset:min(int64(len(data)), req.Offset+downloadPartSize)]}
 			return nil
 		}))
-		return accountFileReader{api, loc}
+		return accountFileReader{api: api, loc: loc}
 	}
 	var out bytes.Buffer
 	if err := streamAccountParts(ctx, int64(len(data)), []accountFileReader{reader(1), reader(2)}, &out); err != nil {
@@ -163,5 +164,28 @@ func TestTwoAccountsConcurrentlyReadDistinctPartsOfOneFile(t *testing.T) {
 	second.location = &tg.InputDocumentFileLocation{ID: 11}
 	if sameAttachment(first, second) {
 		t.Fatal("attachments of the same size but different identities matched")
+	}
+}
+
+func TestAutomaticDownloadContinuesWhenHelperLosesAttachmentAccess(t *testing.T) {
+	data := bytes.Repeat([]byte{42}, 2*downloadPartSize+1)
+	loc := &tg.InputDocumentFileLocation{ID: 10}
+	var calls atomic.Int32
+	helper := tg.NewClient(gotd.InvokeFunc(func(context.Context, bin.Encoder, bin.Decoder) error {
+		calls.Add(1)
+		return tgerr.New(400, "FILE_REFERENCE_EXPIRED")
+	}))
+	owner := tg.NewClient(gotd.InvokeFunc(func(_ context.Context, input bin.Encoder, output bin.Decoder) error {
+		req := input.(*tg.UploadGetFileRequest)
+		output.(*tg.UploadFileBox).File = &tg.UploadFile{Bytes: data[req.Offset:min(req.Offset+downloadPartSize, int64(len(data)))]}
+		return nil
+	}))
+	var out bytes.Buffer
+	err := streamAccountParts(t.Context(), int64(len(data)), []accountFileReader{
+		{api: helper, loc: loc, optional: true}, {api: owner, loc: loc},
+	}, &out)
+	if err != nil || calls.Load() != 1 || !bytes.Equal(data, out.Bytes()) {
+		t.Fatalf("expected owner to finish the file after one helper access error: %d calls, %d bytes, %v",
+			calls.Load(), out.Len(), err)
 	}
 }

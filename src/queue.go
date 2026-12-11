@@ -30,7 +30,8 @@ type Task struct {
 	Created, Ready                                                    int64
 	Size                                                              int64
 	Owner                                                             int64
-	Accounts                                                          []int64 `json:",omitempty"`
+	Accounts                                                          []int64         `json:",omitempty"`
+	Helpers                                                           []monitorHelper `json:",omitempty"`
 	Targets                                                           []string
 	Locations                                                         map[string]string
 	Completed                                                         map[string]string

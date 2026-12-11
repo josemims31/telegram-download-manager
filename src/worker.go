@@ -637,7 +637,9 @@ func (w *worker) fetchMedia(ctx context.Context, t *Task, active *activeTask, pi
 	}
 	var data Media
 	var err error
-	if len(t.Accounts) > 1 {
+	if account, ok := source.(*account); len(t.Helpers) != 0 && ok {
+		data, err = w.monitoredMedia(ctx, account, *t)
+	} else if len(t.Accounts) > 1 {
 		data, err = w.sharedMedia(ctx, *t)
 	} else {
 		data, err = source.media(ctx, t.Owner, t.Peer, t.Post)

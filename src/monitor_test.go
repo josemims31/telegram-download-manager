@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -145,7 +146,8 @@ func TestMonitorQueuesOnlySelectedMediaAndAdvancesCursor(t *testing.T) {
 	w := newWorker(cfg, q, source)
 	rule := channelMonitor{
 		monitorOptions: monitorOptions{Peer: Peer{Kind: "channel", ID: 12}, Targets: []string{"local"},
-			MediaTypes: []string{"video"}, DeleteAfter: true},
+			MediaTypes: []string{"video"}, DeleteAfter: true,
+			Helpers: []monitorHelper{{Owner: 2, Peer: Peer{Kind: "channel", ID: 12, AccessHash: 202}}}},
 		Owner: 1, Revision: newID(), Cursor: 100,
 	}
 	if saved, err := q.putMonitor(ctx, rule, "", false); !saved || err != nil {
@@ -162,6 +164,83 @@ func TestMonitorQueuesOnlySelectedMediaAndAdvancesCursor(t *testing.T) {
 	if err != nil || len(tasks) != 1 || tasks[0].Post != 101 || tasks[0].DeleteRule != rule.Revision ||
 		!slices.Equal(tasks[0].MediaTypes, []string{"video"}) {
 		t.Fatalf("unexpected tasks: %v %v", tasks, err)
+	}
+	task, err := q.next(ctx, []int64{1}, "download")
+	if err != nil || task.Owner != 1 || !slices.Equal(task.Helpers, rule.Helpers) {
+		t.Fatalf("task must be available with only the monitoring account online: %+v %v", task, err)
+	}
+}
+
+type monitorHelperFixture struct {
+	demoSource
+	peer        Peer
+	historyErr  error
+	protected   bool
+	checked     int
+	resolvedRef string
+}
+
+func (s *monitorHelperFixture) state() AccountState {
+	return AccountState{ID: 2, Label: "helper", Step: "ready"}
+}
+
+func (s *monitorHelperFixture) resolve(_ context.Context, ref string) (Peer, error) {
+	s.resolvedRef = ref
+	return s.peer, nil
+}
+
+func (s *monitorHelperFixture) history(_ context.Context, task Task, limit int) (HistoryPage, error) {
+	if task.Peer != s.peer || task.Owner != 2 || !task.monitorCheck || limit != 1 {
+		return HistoryPage{}, errors.New("permission check used the wrong account or peer")
+	}
+	s.checked++
+	return HistoryPage{Protected: s.protected}, s.historyErr
+}
+
+func TestAutomaticDownloadValidatesEachCollaboratingAccount(t *testing.T) {
+	peer := Peer{Kind: "channel", ID: 12, AccessHash: 101}
+	rule := channelMonitor{Owner: 1, monitorOptions: monitorOptions{Peer: peer}}
+	helper := &monitorHelperFixture{peer: Peer{Kind: "channel", ID: 12, AccessHash: 202}}
+	find := func(id int64) telegramSource {
+		if id == 2 {
+			return helper
+		}
+		return nil
+	}
+	check := func(ids ...int64) ([]monitorHelper, error) {
+		return checkMonitorHelpers(t.Context(), nil, rule, "@public_channel", ids, find)
+	}
+	helper.historyErr = tgerr.New(400, "CHANNEL_PRIVATE")
+	if _, err := check(2); !tgerr.Is(err, "CHANNEL_PRIVATE") || !strings.Contains(err.Error(), "helper") {
+		t.Fatalf("expected the collaborating account's access error, got %v", err)
+	}
+	helper.historyErr, helper.protected = nil, true
+	if _, err := check(2); err == nil || !strings.Contains(err.Error(), monitorProtected) {
+		t.Fatalf("expected the protection to block setup, got %v", err)
+	}
+	helper.protected = false
+	helper.peer.ID = 13
+	if _, err := check(2); err == nil || helper.checked != 2 {
+		t.Fatalf("a public name resolving to a different channel must be rejected before reading its history: %v", err)
+	}
+	helper.peer.ID = peer.ID
+	helpers, err := check(2)
+	if err != nil || !slices.Equal(helpers, []monitorHelper{{2, helper.peer}}) || helper.resolvedRef != "@public_channel" {
+		t.Fatalf("expected the helper's own access hash: %+v %v", helpers, err)
+	}
+	rule.Helpers = helpers
+	helper.historyErr = tgerr.New(400, "CHANNEL_PRIVATE")
+	if saved, err := check(2); err != nil || !slices.Equal(saved, helpers) || helper.checked != 3 {
+		t.Fatalf("unrelated edits should retain verified helpers: %+v %v", saved, err)
+	}
+	for _, ids := range [][]int64{{1}, {2, 2}, {3}} {
+		if _, err := check(ids...); err == nil {
+			t.Fatalf("accepted invalid helper selection %v", ids)
+		}
+	}
+	rule.Peer.Kind = "user"
+	if _, err := check(2); err == nil {
+		t.Fatal("accepted a helper for account-local message IDs")
 	}
 }
 

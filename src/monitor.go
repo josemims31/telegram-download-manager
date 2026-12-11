@@ -42,6 +42,7 @@ type monitorOptions struct {
 	Peer        Peer
 	Targets     []string
 	DeleteAfter bool
+	Helpers     []monitorHelper `json:",omitempty"`
 	// Older rules omitted MediaTypes to select all. An explicit empty
 	// array is kept on disk so it continues to select none after a reload.
 	MediaTypes []string
@@ -326,7 +327,7 @@ func (w *worker) checkMonitorFor(ctx context.Context, source telegramSource, rul
 				continue
 			}
 			task := Task{Kind: "download", Peer: rule.Peer, Post: media.Post, Name: media.Name,
-				Size: media.Size, Targets: rule.Targets, MediaTypes: rule.MediaTypes}
+				Size: media.Size, Targets: rule.Targets, MediaTypes: rule.MediaTypes, Helpers: rule.Helpers}
 			if rule.DeleteAfter {
 				task.DeleteRule = rule.Revision
 			}
@@ -448,11 +449,16 @@ func publicMonitorRef(ref string) string {
 }
 
 func (d *dashboard) listMonitors(w http.ResponseWriter, r *http.Request) {
+	type helperView struct {
+		ID   int64
+		Name string
+	}
 	type view struct {
 		Key, Title, Error, Kind string
 		Account, AccountName    string
 		Targets, MediaTypes     []string
 		DeleteAfter, Broadcast  bool
+		Helpers                 []helperView `json:",omitempty"`
 	}
 	result := make([]view, 0)
 	if d.demo {
@@ -461,6 +467,14 @@ func (d *dashboard) listMonitors(w http.ResponseWriter, r *http.Request) {
 	}
 	keys := r.URL.Query()
 	accounts := d.accountViews()
+	names := make(map[int64]string, len(accounts))
+	for _, account := range accounts {
+		if account.monitorOwner != 0 {
+			if _, exists := names[account.monitorOwner]; !exists || account.Step == "ready" {
+				names[account.monitorOwner] = account.DisplayName
+			}
+		}
+	}
 	if keys.Get("all") != "1" {
 		key := keys.Get("account")
 		if key == "" {
@@ -498,10 +512,14 @@ func (d *dashboard) listMonitors(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, rule := range rules {
+			helpers := make([]helperView, 0, len(rule.Helpers))
+			for _, helper := range rule.Helpers {
+				helpers = append(helpers, helperView{helper.Owner, names[helper.Owner]})
+			}
 			result = append(result, view{
 				Key: rule.Peer.key(), Title: rule.Peer.Title, Error: rule.LastError, Kind: rule.Peer.Kind,
 				Account: account.Key, AccountName: account.DisplayName, Targets: rule.Targets,
-				MediaTypes: rule.MediaTypes, DeleteAfter: rule.DeleteAfter, Broadcast: rule.Peer.Broadcast,
+				MediaTypes: rule.MediaTypes, DeleteAfter: rule.DeleteAfter, Broadcast: rule.Peer.Broadcast, Helpers: helpers,
 			})
 		}
 	}
@@ -514,6 +532,7 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 		Targets     []string
 		DeleteAfter bool
 		MediaTypes  *[]string
+		Helpers     *[]int64
 	}
 	if !readJSON(w, r, &input) {
 		return
@@ -550,14 +569,15 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	q := d.worker.queue
 	peer, knownKey := monitorPeerKey(input.Key)
+	var publicRef string
 	if !knownKey {
-		ref := publicMonitorRef(input.Key)
-		if ref == "" {
+		publicRef = publicMonitorRef(input.Key)
+		if publicRef == "" {
 			problem(w, 400, errors.New("请选择会话或输入公开用户名或链接"))
 			return
 		}
 		var err error
-		peer, err = source.resolve(ctx, ref)
+		peer, err = source.resolve(ctx, publicRef)
 		if err != nil {
 			problem(w, 400, err)
 			return
@@ -592,8 +612,17 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 	if input.MediaTypes == nil {
 		mediaTypes = rule.MediaTypes
 	}
+	helpers := rule.Helpers
+	if input.Helpers != nil {
+		helpers, err = checkMonitorHelpers(ctx, source, rule, publicRef, *input.Helpers, d.worker.sourceForOwner)
+		if err != nil {
+			problem(w, 400, err)
+			return
+		}
+	}
 	if rule.Revision != "" && slices.Equal(rule.Targets, input.Targets) && rule.DeleteAfter == input.DeleteAfter &&
-		(rule.MediaTypes == nil) == (mediaTypes == nil) && slices.Equal(rule.MediaTypes, mediaTypes) {
+		(rule.MediaTypes == nil) == (mediaTypes == nil) && slices.Equal(rule.MediaTypes, mediaTypes) &&
+		slices.Equal(rule.Helpers, helpers) {
 		respond(w, 200, map[string]bool{"ok": true})
 		return
 	}
@@ -601,6 +630,7 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 	expected := rule.Revision
 	rule.Targets, rule.DeleteAfter, rule.Revision = input.Targets, input.DeleteAfter, newID()
 	rule.MediaTypes = mediaTypes
+	rule.Helpers = helpers
 	resetCursor := rule.enabled() && !wasEnabled
 	if resetCursor {
 		page, err := source.history(ctx, Task{Owner: state.ID, Peer: rule.Peer, monitorCheck: true}, 1)

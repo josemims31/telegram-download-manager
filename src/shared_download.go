@@ -54,22 +54,57 @@ func (w *worker) sharedMedia(ctx context.Context, task Task) (Media, error) {
 		}
 		files = append(files, file)
 	}
-	data := files[0].Media
-	data.Stream = files[0].stream
-	if data.Size > downloadPartSize {
-		data.Stream = func(ctx context.Context, out io.Writer) error {
-			return streamSharedMedia(ctx, files, out)
+	return sharedAttachment(files, 0), nil
+}
+
+func (w *worker) monitoredMedia(ctx context.Context, source *account, task Task) (Media, error) {
+	original, err := source.prepareMedia(ctx, task.Owner, task.Peer, task.Post)
+	if err != nil {
+		return Media{}, err
+	}
+	files := []preparedTelegramMedia{original}
+	if task.Peer.Kind == "channel" && original.Size > downloadPartSize && acceptsMediaType(task.MediaTypes, original.MediaType) {
+		for _, helper := range task.Helpers {
+			if helper.Owner == task.Owner || helper.Peer.key() != task.Peer.key() {
+				continue
+			}
+			account, ok := w.sourceForOwner(helper.Owner).(*account)
+			if !ok {
+				continue
+			}
+			file, err := account.prepareMedia(ctx, helper.Owner, helper.Peer, task.Post)
+			if err != nil {
+				if unavailableMonitorHelper(err) || w.sourceForOwner(helper.Owner) == nil {
+					continue
+				}
+				return Media{}, fmt.Errorf("协作账号 %s 无法读取该附件（%w）", account.state().Label, err)
+			}
+			if sameAttachment(original, file) {
+				files = append(files, file)
+			}
 		}
 	}
-	return data, nil
+	return sharedAttachment(files, task.Owner), nil
+}
+
+func sharedAttachment(files []preparedTelegramMedia, monitorOwner int64) Media {
+	data := files[0].Media
+	data.Stream = files[0].stream
+	if len(files) > 1 && data.Size > downloadPartSize {
+		data.Stream = func(ctx context.Context, out io.Writer) error {
+			return streamSharedMedia(ctx, files, monitorOwner, out)
+		}
+	}
+	return data
 }
 
 type accountFileReader struct {
-	api *tg.Client
-	loc tg.InputFileLocationClass
+	api      *tg.Client
+	loc      tg.InputFileLocationClass
+	optional bool
 }
 
-func streamSharedMedia(ctx context.Context, files []preparedTelegramMedia, out io.Writer) error {
+func streamSharedMedia(ctx context.Context, files []preparedTelegramMedia, monitorOwner int64, out io.Writer) error {
 	size := files[0].Size
 	// Tasks may select the same accounts in different orders. Reserve in one
 	// order so they cannot each hold a slot that the other is waiting for.
@@ -79,22 +114,29 @@ func streamSharedMedia(ctx context.Context, files []preparedTelegramMedia, out i
 	})
 	readers := make([]accountFileReader, 0, len(files))
 	for _, file := range files {
+		optional := monitorOwner != 0 && file.owner != monitorOwner
 		release, err := file.reserve(ctx)
 		if err != nil {
+			if optional && unavailableMonitorHelper(err) {
+				continue
+			}
 			return err
 		}
 		defer release()
 		if file.dc <= 0 {
-			readers = append(readers, accountFileReader{file.client.API(), file.location})
+			readers = append(readers, accountFileReader{file.client.API(), file.location, optional})
 			continue
 		}
 		client := mediaDownloadClient{Client: file.client, account: file.account, lifetime: ctx, config: file.client.Config()}
 		conn, err := client.ordinary(ctx, file.dc)
 		if err != nil {
+			if optional && unavailableMonitorHelper(err) {
+				continue
+			}
 			return err
 		}
 		api := tg.NewClient(gotd.MiddlewareFunc(file.account.guard).Handle(conn))
-		readers = append(readers, accountFileReader{api, file.location})
+		readers = append(readers, accountFileReader{api, file.location, optional})
 	}
 	return streamAccountParts(ctx, size, readers, out)
 }
@@ -108,12 +150,18 @@ func streamAccountParts(ctx context.Context, size int64, readers []accountFileRe
 	// writer and recovery logic so the destination sees a single file.
 	return streamFileParts(ctx, size, len(readers), len(readers), out, time.Now, slowDownloadPartAfter,
 		func(ctx context.Context, offset int64) ([]byte, error) {
-			select {
-			case reader := <-available:
-				defer func() { available <- reader }()
-				return fetchDownloadPart(ctx, reader.api, reader.loc, size, offset)
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			for {
+				select {
+				case reader := <-available:
+					data, err := fetchDownloadPart(ctx, reader.api, reader.loc, size, offset)
+					if reader.optional && unavailableMonitorHelper(err) {
+						continue
+					}
+					available <- reader
+					return data, err
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
 			}
 		})
 }

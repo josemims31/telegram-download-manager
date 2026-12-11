@@ -51,6 +51,7 @@
         const targetIDs = rule.Targets || [];
         const selected = targetIDs.map(id => session.destinations.find(d => d.ID === id)?.Name || id);
         const selectedTypes = rule.MediaTypes ?? Object.keys(mediaTypes);
+        const helpers = rule.Helpers || [];
         const enabled = selected.length > 0 && selectedTypes.length > 0;
         const description = [rule.AccountName || accountDisplayName(account), rule.Title,
             peerLabel(rule.Kind, rule.Broadcast), selected.join('、')];
@@ -59,6 +60,11 @@
         }
         if (!enabled) description.push(t('不自动下载'));
         if (enabled && rule.DeleteAfter) description.push(t('下载后删除原消息'));
+        if (helpers.length) {
+            description.push(t('协作账号：{names}', {
+                names: helpers.map(item => item.Name || t('Telegram 账号 {id}', { id: item.ID })).join('、'),
+            }));
+        }
         details.append(element('span', description.filter(Boolean).join(' · ')));
         const actions = element('div', undefined, 'destination-actions');
         const editor = element('form', undefined, 'destination-editor');
@@ -120,6 +126,37 @@
             typeOptions.append(label);
         }
         types.append(typeOptions);
+
+        const collaborators = element('fieldset', undefined, 'monitor-types');
+        collaborators.append(element('legend', t('协作账号')));
+        if (rule.Kind === 'channel' || !rule.Kind) {
+            const accounts = new Map(session.accounts.filter(item =>
+                item.Key !== owner && item.Step === 'ready' && item.UserID
+            ).map(item => [item.UserID, accountDisplayName(item)]));
+            const chosen = new Set(helpers.map(item => item.ID));
+            for (const item of helpers) {
+                if (!accounts.has(item.ID)) {
+                    const name = item.Name || t('Telegram 账号 {id}', { id: item.ID });
+                    accounts.set(item.ID, t('{name}（不在线）', { name }));
+                }
+            }
+            const options = element('div', undefined, 'monitor-targets');
+            for (const [id, name] of accounts) {
+                const label = element('label');
+                const input = element('input');
+                input.type = 'checkbox';
+                input.name = 'helper';
+                input.value = String(id);
+                input.checked = chosen.has(id);
+                label.append(input, document.createTextNode(name));
+                options.append(label);
+            }
+            collaborators.append(accounts.size ? options :
+                element('small', t('登录其他 Telegram 账号后即可选择。'), 'muted'));
+        } else {
+            collaborators.append(element('small', t('只有频道和超级群组支持协同下载'), 'muted'));
+        }
+
         const cleanup = element('label', undefined, 'monitor-delete-option');
         const checkbox = element('input');
         checkbox.type = 'checkbox';
@@ -134,13 +171,14 @@
         save.type = 'submit';
         saveActions.append(save);
         editor.append(targets, types, element('small', t('下载目录或下载类型留空时，此会话不自动下载。'), 'muted'),
-            cleanup, saveActions);
+            collaborators, cleanup, saveActions);
         box.append(editor);
         submit(editor, async data => {
             const selected = data.getAll('target');
             const media = data.getAll('media-type');
             await request(accountURL('/manage/monitors', owner), {
                 Key: rule.Key, Targets: selected, DeleteAfter: data.has('delete-after'), MediaTypes: media,
+                Helpers: data.getAll('helper').map(Number),
             }, 'PUT');
             await load();
             notice(t('设置已保存'));

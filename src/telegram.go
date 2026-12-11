@@ -626,6 +626,8 @@ func (a *account) readDialogs(ctx context.Context, c *gotd.Client) ([]Peer, erro
 	return result, nil
 }
 
+var errUnknownDialog = errors.New("当前账号无法访问该聊天，请确认已加入并复制消息链接")
+
 func (a *account) resolve(ctx context.Context, ref string) (Peer, error) {
 	c, done, err := a.acquire(ctx)
 	if err != nil {
@@ -668,7 +670,7 @@ func (a *account) resolve(ctx context.Context, ref string) (Peer, error) {
 			return item, nil
 		}
 	}
-	return Peer{}, errors.New("当前账号无法访问该聊天，请确认已加入并复制消息链接")
+	return Peer{}, errUnknownDialog
 }
 
 func protected(chats []tg.ChatClass, p Peer) bool {

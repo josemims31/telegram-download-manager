@@ -83,6 +83,15 @@ const english = {
     '请选择可访问的会话': 'Choose a chat your account can access.',
     '会话设置已变化，请重新打开账号页': 'The chat settings changed. Open the account page again.',
     '受保护的附件会被跳过': 'Protected attachments are skipped.',
+    '协作账号': 'Collaborating accounts',
+    '协作账号：{names}': 'Collaborating accounts: {names}',
+    'Telegram 账号 {id}': 'Telegram account {id}',
+    '{name}（不在线）': '{name} (offline)',
+    '登录其他 Telegram 账号后即可选择。': 'Sign in to another Telegram account to select it.',
+    '只有频道和超级群组支持协同下载': 'Shared downloads are available for channels and supergroups.',
+    '请选择不同于监听账号的协作账号': 'Choose distinct collaborating accounts other than the monitoring account.',
+    '协作账号 {name} 无法读取此会话（{reason}）': 'Collaborating account {name} cannot read this chat ({reason}).',
+    '协作账号 {name} 无法读取该附件（{reason}）': 'Collaborating account {name} cannot read this attachment ({reason}).',
     '下载类型': 'Download types', '图片': 'Images', '视频': 'Videos', '音频': 'Audio', '其他文件': 'Other files',
     '请检查所选下载类型': 'Check the selected file types.',
     '附件类型已变化，不符合自动下载规则': 'The attachment type changed and no longer matches the download rule.',
@@ -172,6 +181,9 @@ const translatedMessages = [
     [/^GitHub 返回 HTTP (?<code>\d{3})$/, 'GitHub 返回 HTTP {code}'],
     [/^WebDAV (?<method>\S+) 返回 HTTP (?<code>\d{3})$/, 'WebDAV {method} 返回 HTTP {code}'],
     [/^Telegram 要求等待，(?<duration>.+) 后可重试$/, 'Telegram 要求等待，{duration} 后可重试'],
+    [/^协作账号 (?<name>.+?) 无法读取(?<scope>此会话|该附件)（(?<reason>[\s\S]+)）$/, ({ name, scope, reason }) =>
+        t(scope === '此会话' ? '协作账号 {name} 无法读取此会话（{reason}）' : '协作账号 {name} 无法读取该附件（{reason}）',
+            { name, reason: t(reason) })],
     ...Object.keys(english).filter(message => message.includes('{id}'))
         .map(message => [new RegExp('^' + message.replace('{id}', '(?<id>\\S+)') + '$'), message]),
 ];
@@ -199,7 +211,7 @@ function t(value, vars = {}) {
         else if (/[\u4e00-\u9fff]/.test(value)) {
             for (const [pattern, message] of translatedMessages) {
                 const match = pattern.exec(value);
-                if (match) return t(message, match.groups);
+                if (match) return typeof message === 'function' ? message(match.groups) : t(message, match.groups);
             }
         }
     }

@@ -18,6 +18,7 @@ const primaryAccount = "primary"
 
 type accountView struct {
 	Key, DisplayName string
+	UserID           int64 `json:",omitempty"`
 	AccountState
 	monitorOwner int64
 }
@@ -37,7 +38,7 @@ func (a *account) view(key string) accountView {
 	if state.ID != 0 && (state.ID != identity.ID || identity.Name == "") {
 		identity = accountIdentity{state.ID, state.Label}
 	}
-	return accountView{Key: key, DisplayName: identity.Name, AccountState: state, monitorOwner: identity.ID}
+	return accountView{Key: key, DisplayName: identity.Name, UserID: state.ID, AccountState: state, monitorOwner: identity.ID}
 }
 
 // The caller holds the account lock.
