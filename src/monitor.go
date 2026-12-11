@@ -440,6 +440,9 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 	} else if err != nil {
 		problem(w, 500, errors.New("读取自动下载设置失败"))
 		return
+	} else if !knownKey {
+		// A public reference was resolved against the current session.
+		rule.Peer = peer
 	}
 	if input.MediaTypes == nil {
 		mediaTypes = rule.MediaTypes
@@ -455,7 +458,7 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 	rule.MediaTypes = mediaTypes
 	resetCursor := rule.enabled() && !wasEnabled
 	if resetCursor {
-		page, err := d.worker.source.history(ctx, Task{Owner: state.ID, Peer: peer, monitorCheck: true}, 1)
+		page, err := d.worker.source.history(ctx, Task{Owner: state.ID, Peer: rule.Peer, monitorCheck: true}, 1)
 		if err != nil {
 			problem(w, 400, err)
 			return

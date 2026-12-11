@@ -10,19 +10,24 @@ import (
 	"github.com/gotd/td/bin"
 	gotd "github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 )
 
 type monitorFixture struct {
 	demoSource
-	pages   map[int]HistoryPage
-	deleted []int
-	reads   int
-	latest  int
+	pages        map[int]HistoryPage
+	deleted      []int
+	reads        int
+	latest       int
+	baselinePeer Peer
 }
 
 func (s *monitorFixture) history(_ context.Context, task Task, limit int) (HistoryPage, error) {
 	s.reads++
 	if limit == 1 && task.MinID == 0 {
+		if s.baselinePeer.ID != 0 && task.Peer != s.baselinePeer {
+			return HistoryPage{}, tgerr.New(400, "CHANNEL_INVALID")
+		}
 		return HistoryPage{Highest: s.latest}, nil
 	}
 	if page, ok := s.pages[task.Cursor]; ok && task.MinID == 100 {
@@ -42,7 +47,9 @@ func TestMonitorCanSaveAnEmptySelectionAndResumeFromLatestMessage(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, q := fixture(t)
 			ctx := context.Background()
-			source := &monitorFixture{latest: 150}
+			peer := demoChats[0]
+			peer.AccessHash = 12345
+			source := &monitorFixture{latest: 150, baselinePeer: peer}
 			w := newWorker(cfg, q, source)
 			d := &dashboard{cfg: cfg, worker: w}
 			put := func(body string) {
@@ -56,7 +63,6 @@ func TestMonitorCanSaveAnEmptySelectionAndResumeFromLatestMessage(t *testing.T) 
 					t.Fatalf("save returned %d: %s", reply.Code, reply.Body.String())
 				}
 			}
-			peer := demoChats[0]
 			old := channelMonitor{monitorOptions: monitorOptions{Peer: peer, Targets: []string{"local"}},
 				Owner: 1, Revision: newID(), Cursor: 100}
 			if saved, err := q.putMonitor(ctx, old, "", false); err != nil || !saved {
@@ -72,7 +78,7 @@ func TestMonitorCanSaveAnEmptySelectionAndResumeFromLatestMessage(t *testing.T) 
 			}
 			put(`{"Targets":["local"],"MediaTypes":["video"]}`)
 			rule, err = q.monitor(ctx, 1, peer)
-			if err != nil || !rule.enabled() || rule.Cursor != 150 || source.reads != 1 {
+			if err != nil || !rule.enabled() || rule.Cursor != 150 || source.reads != 1 || rule.Peer != peer {
 				t.Fatalf("expected re-enabled rule starting at the current message: %+v, %d reads, %v", rule, source.reads, err)
 			}
 		})
