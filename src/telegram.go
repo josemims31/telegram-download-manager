@@ -49,6 +49,7 @@ type HistoryPage struct {
 	Found                  []Discovered
 	Done                   bool
 	Protected              bool
+	ChannelJoined          *bool
 }
 
 type AccountState struct {
@@ -250,6 +251,7 @@ type account struct {
 	floodPath       string
 	apiID           int
 	sessionStore    *privateSession
+	monitorUpdates  *monitorUpdates
 	// File limits and slots are populated while gate is held.
 	downloadLimits [2]int
 	downloadSlots  map[downloadClass]chan struct{}
@@ -321,9 +323,9 @@ func (a *account) transferSlots(ctx context.Context, c *gotd.Client, dc int, siz
 	return slots, nil
 }
 
-func newAccount(ctx context.Context, cfg Config) (*account, error) {
+func newAccount(ctx context.Context, cfg Config, changes *monitorUpdates) (*account, error) {
 	a := &account{known: map[string]Peer{}, gate: make(chan struct{}, 1), floodPath: filepath.Join(cfg.StateDir, "telegram.wait"),
-		apiID: int(cfg.Telegram.APIID)}
+		apiID: int(cfg.Telegram.APIID), monitorUpdates: changes}
 	if cfg.Telegram.APIID == 0 {
 		a.profile.Step = "config"
 		return a, nil
@@ -366,9 +368,11 @@ func (a *account) rememberFlood(delay time.Duration) floodError {
 }
 
 func (a *account) run(ctx context.Context, cfg Config, s *privateSession) {
+	updates := a.monitorUpdateHandler()
 	for ctx.Err() == nil {
 		client := gotd.NewClient(int(cfg.Telegram.APIID), cfg.Telegram.APIHash, gotd.Options{
-			SessionStorage: s, NoUpdates: true, Middlewares: []gotd.Middleware{gotd.MiddlewareFunc(a.guard)},
+			SessionStorage: s, UpdateHandler: updates, Middlewares: []gotd.Middleware{gotd.MiddlewareFunc(a.guard)},
+			OnConnectionState: a.monitorConnectionState,
 		})
 		_ = client.Run(ctx, func(c context.Context) error {
 			a.mu.Lock()
@@ -437,6 +441,8 @@ func (a *account) refreshAuth(ctx context.Context, c *gotd.Client) {
 		if a.profile.Label == "" {
 			a.profile.Label = "Telegram 账号"
 		}
+		// This also covers an account signed in after the connection became ready.
+		a.monitorUpdates.notify("", 0)
 	} else if a.profile.Step == "ready" {
 		a.profile = AccountState{}
 	}
@@ -663,6 +669,34 @@ func protected(chats []tg.ChatClass, p Peer) bool {
 	return false
 }
 
+func channelMembership(chats []tg.ChatClass, id int64) *bool {
+	for _, chat := range chats {
+		if channel, ok := chat.(*tg.Channel); ok && channel.ID == id && !channel.Min {
+			joined := !channel.Left
+			return &joined
+		}
+	}
+	return nil
+}
+
+func (a *account) monitorChannelMembership(ctx context.Context, rule channelMonitor) *bool {
+	c, done, err := a.acquire(ctx)
+	if err != nil {
+		return nil
+	}
+	defer done()
+	if state := a.state(); state.Step != "ready" || state.ID != rule.Owner {
+		return nil
+	}
+	result, err := c.API().ChannelsGetChannels(ctx, []tg.InputChannelClass{
+		&tg.InputChannel{ChannelID: rule.Peer.ID, AccessHash: rule.Peer.AccessHash},
+	})
+	if err != nil {
+		return nil
+	}
+	return channelMembership(result.GetChats(), rule.Peer.ID)
+}
+
 func (a *account) history(ctx context.Context, task Task, limit int) (HistoryPage, error) {
 	c, done, err := a.acquire(ctx)
 	if err != nil {
@@ -691,6 +725,9 @@ func (a *account) history(ctx context.Context, task Task, limit int) (HistoryPag
 	}
 	raw := result.GetMessages()
 	page := HistoryPage{Done: len(raw) == 0, Protected: protectedPeer}
+	if task.monitorCheck && task.Peer.Kind == "channel" {
+		page.ChannelJoined = channelMembership(result.GetChats(), task.Peer.ID)
+	}
 	for _, item := range raw {
 		id := item.GetID()
 		if id <= 0 || task.Cursor > 0 && id >= task.Cursor || id <= task.MinID {

@@ -5,7 +5,9 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gotd/td/bin"
 	gotd "github.com/gotd/td/telegram"
@@ -73,7 +75,7 @@ func TestMonitorCanSaveAnEmptySelectionAndResumeFromLatestMessage(t *testing.T) 
 			if err != nil || rule.enabled() || rule.Revision == old.Revision {
 				t.Fatalf("expected disabled rule, got %+v: %v", rule, err)
 			}
-			if err := w.checkMonitor(ctx, rule); err != nil || source.reads != 0 {
+			if _, _, err := w.checkMonitor(ctx, rule); err != nil || source.reads != 0 {
 				t.Fatalf("disabled rule requested history: %d reads, %v", source.reads, err)
 			}
 			put(`{"Targets":["local"],"MediaTypes":["video"]}`)
@@ -110,14 +112,14 @@ func TestChannelMonitorResumesOnlyNewMessages(t *testing.T) {
 	if saved, err := q.putMonitor(ctx, rule, "", false); err != nil || !saved {
 		t.Fatal(saved, err)
 	}
-	if err := w.checkMonitor(ctx, rule); err != nil {
+	if _, _, err := w.checkMonitor(ctx, rule); err != nil {
 		t.Fatal(err)
 	}
 	persisted, err := q.monitor(ctx, rule.Owner, rule.Peer)
 	if err != nil || persisted.Cursor != 105 || persisted.Offset != 0 {
 		t.Fatalf("unexpected saved cursor: %+v, %v", persisted, err)
 	}
-	if err := w.checkMonitor(ctx, persisted); err != nil {
+	if _, _, err := w.checkMonitor(ctx, persisted); err != nil {
 		t.Fatal(err)
 	}
 	tasks, err := q.snapshot(ctx)
@@ -149,7 +151,7 @@ func TestMonitorQueuesOnlySelectedMediaAndAdvancesCursor(t *testing.T) {
 	if saved, err := q.putMonitor(ctx, rule, "", false); !saved || err != nil {
 		t.Fatal(saved, err)
 	}
-	if err := w.checkMonitor(ctx, rule); err != nil {
+	if _, _, err := w.checkMonitor(ctx, rule); err != nil {
 		t.Fatal(err)
 	}
 	persisted, err := q.monitor(ctx, rule.Owner, rule.Peer)
@@ -161,6 +163,147 @@ func TestMonitorQueuesOnlySelectedMediaAndAdvancesCursor(t *testing.T) {
 		!slices.Equal(tasks[0].MediaTypes, []string{"video"}) {
 		t.Fatalf("unexpected tasks: %v %v", tasks, err)
 	}
+}
+
+type monitorPushFixture struct {
+	demoSource
+	mu    sync.Mutex
+	posts map[string]int
+	reads chan Task
+}
+
+func (s *monitorPushFixture) publish(peer Peer, post int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.posts[peer.key()] = post
+}
+
+func (s *monitorPushFixture) history(ctx context.Context, task Task, _ int) (HistoryPage, error) {
+	s.mu.Lock()
+	post := s.posts[task.Peer.key()]
+	s.mu.Unlock()
+	select {
+	case s.reads <- task:
+	case <-ctx.Done():
+		return HistoryPage{}, ctx.Err()
+	}
+	joined := task.Peer.ID != 13
+	page := HistoryPage{Done: true, ChannelJoined: &joined}
+	if post > task.MinID {
+		page.Highest = post
+		page.Found = []Discovered{{Post: post, Name: "forward.mp4", Size: 10, MediaType: "video"}}
+	}
+	return page, nil
+}
+
+func TestMonitorPushAndRecoveryShareCursor(t *testing.T) {
+	cfg, q := fixture(t)
+	ctx, stop := context.WithCancel(t.Context())
+	basic := Peer{Kind: "chat", ID: 10}
+	supergroup := Peer{Kind: "channel", ID: 12}
+	public := Peer{Kind: "channel", ID: 13}
+	source := &monitorPushFixture{posts: make(map[string]int), reads: make(chan Task, 24)}
+	w := newWorker(cfg, q, source)
+	for _, peer := range []Peer{basic, supergroup, public} {
+		rule := channelMonitor{Owner: 1, Revision: newID(), Cursor: 100,
+			monitorOptions: monitorOptions{Peer: peer, Targets: []string{"local"}}}
+		if saved, err := q.putMonitor(ctx, rule, "", false); err != nil || !saved {
+			t.Fatal(saved, err)
+		}
+	}
+	updates := newMonitorUpdates()
+	account := &account{monitorUpdates: updates}
+	handler := account.monitorUpdateHandler()
+	fallback := make(chan time.Time, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.monitorLoop(ctx, updates, fallback)
+	}()
+	defer func() { stop(); <-done }()
+	read := func(peer Peer, cursor int) {
+		t.Helper()
+		select {
+		case task := <-source.reads:
+			if task.Peer != peer || task.MinID != cursor {
+				t.Fatalf("checked %s from %d, wanted %s from %d", task.Peer.key(), task.MinID, peer.key(), cursor)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("missing immediate check of %s", peer.key())
+		}
+	}
+	push := func(peer Peer, id int) {
+		t.Helper()
+		message := &tg.Message{ID: id, Out: true, FwdFrom: tg.MessageFwdHeader{Date: 1},
+			Media: &tg.MessageMediaDocument{Document: &tg.Document{MimeType: "video/mp4"}}}
+		var event tg.UpdateClass
+		if peer.Kind == "chat" {
+			message.PeerID = &tg.PeerChat{ChatID: peer.ID}
+			event = &tg.UpdateNewMessage{Message: message}
+		} else {
+			message.PeerID = &tg.PeerChannel{ChannelID: peer.ID}
+			event = &tg.UpdateNewChannelMessage{Message: message}
+		}
+		if err := handler.Handle(ctx, &tg.UpdateShort{Update: event}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitForPosts := func(want ...int) {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			tasks, err := q.snapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var posts []int
+			for _, task := range tasks {
+				posts = append(posts, task.Post)
+			}
+			slices.Sort(posts)
+			if slices.Equal(posts, want) {
+				return
+			}
+			select {
+			case <-deadline:
+				t.Fatalf("queued posts %v, wanted %v", posts, want)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+
+	account.monitorConnectionState(gotd.ConnectionStateReady)
+	read(supergroup, 100)
+	read(public, 100)
+	read(basic, 100)
+
+	source.publish(basic, 101)
+	push(basic, 101)
+	read(basic, 100)
+	source.publish(supergroup, 102)
+	push(supergroup, 102)
+	read(supergroup, 100)
+	waitForPosts(101, 102)
+
+	push(supergroup, 102)
+	source.publish(public, 103)
+	fallback <- time.Now()
+	read(public, 100)
+	waitForPosts(101, 102, 103)
+
+	account.monitorConnectionState(gotd.ConnectionStateDisconnected)
+	source.publish(supergroup, 104)
+	account.monitorConnectionState(gotd.ConnectionStateReady)
+	read(supergroup, 102)
+	read(public, 103)
+	read(basic, 101)
+	waitForPosts(101, 102, 103, 104)
+
+	push(supergroup, 104)
+	source.publish(public, 105)
+	fallback <- time.Now()
+	read(public, 103)
+	waitForPosts(101, 102, 103, 104, 105)
 }
 
 func TestDocumentMediaType(t *testing.T) {

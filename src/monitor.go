@@ -153,48 +153,138 @@ func (w *worker) wakeMonitors() {
 	}
 }
 
-func (w *worker) monitorLoop(ctx context.Context) {
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
+func (w *worker) monitorLoop(ctx context.Context, updates *monitorUpdates, fallback <-chan time.Time) {
+	joinedChannels := make(map[string]bool)
+	retry := make(map[string]bool)
+	var owner int64
+	var waitUntil time.Time
+	var retryAll bool
 	for ctx.Err() == nil {
-		if state := w.source.state(); state.Step == "ready" {
-			rules, err := w.queue.monitors(ctx, state.ID)
-			if err != nil && ctx.Err() == nil {
-				log.Print("读取自动下载设置失败")
-			}
-			for _, rule := range rules {
-				err := w.checkMonitor(ctx, rule)
-				if ctx.Err() != nil {
-					return
-				}
-				if err != nil && err.Error() != rule.LastError {
-					if _, writeErr := w.queue.db.ExecContext(ctx, `UPDATE channel_monitors SET last_error=?
-						WHERE owner=? AND channel=? AND revision=?`, err.Error(), rule.Owner, monitorStorageKey(rule.Peer), rule.Revision); writeErr != nil && ctx.Err() == nil {
-						log.Print("无法保存自动下载状态")
-					}
-				}
-				var flood floodError
-				if errors.As(err, &flood) {
-					break
-				}
-			}
-		}
+		var peers map[string]int
+		var all bool
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-fallback:
+			peers = make(map[string]int)
+			for key, joined := range joinedChannels {
+				if !joined {
+					peers[key] = 0
+				}
+			}
+			for key := range retry {
+				peers[key] = 0
+			}
 		case <-w.monitorWake:
+			all = true
+		case <-updates.wake:
+			peers, all = updates.take()
+		}
+		state := w.source.state()
+		if state.Step != "ready" {
+			continue
+		}
+		if owner != state.ID {
+			clear(joinedChannels)
+			clear(retry)
+			owner, all, waitUntil = state.ID, true, time.Time{}
+		}
+		if time.Now().Before(waitUntil) {
+			continue
+		}
+		all = all || retryAll
+		if !all && len(peers) == 0 {
+			continue
+		}
+		retryAll = false
+		rules, err := w.queue.monitors(ctx, owner)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Print("读取自动下载设置失败")
+				retryAll = true
+			}
+			continue
+		}
+		if all {
+			active := make(map[string]bool, len(rules))
+			for _, rule := range rules {
+				active[rule.Peer.key()] = rule.enabled()
+			}
+			for key := range joinedChannels {
+				if !active[key] {
+					delete(joinedChannels, key)
+				}
+			}
+			clear(retry)
+		}
+		for _, rule := range rules {
+			key := rule.Peer.key()
+			messageID, pending := peers[key]
+			if !rule.enabled() || !all && !pending {
+				continue
+			}
+			if !all && messageID > 0 && rule.Offset == 0 && messageID <= rule.Cursor {
+				continue
+			}
+			current, joined, err := w.checkMonitor(ctx, rule)
+			if ctx.Err() != nil {
+				return
+			}
+			if rule.Peer.Kind == "channel" {
+				// Preserve the existing fallback for public conversations
+				// where the account is not subscribed to updates.
+				if joined != nil {
+					joinedChannels[key] = *joined
+				} else if _, known := joinedChannels[key]; !known {
+					joinedChannels[key] = messageID > 0
+					if a, ok := w.source.(*account); ok && err == nil && messageID == 0 {
+						op, cancel := context.WithTimeout(ctx, 5*time.Second)
+						if member := a.monitorChannelMembership(op, rule); member != nil {
+							joinedChannels[key] = *member
+						}
+						cancel()
+					}
+				}
+			}
+			delete(retry, key)
+			if err != nil {
+				retry[key] = true
+				w.recordMonitorError(ctx, rule, err)
+				var flood floodError
+				if errors.As(err, &flood) {
+					waitUntil = time.Unix(flood.Until, 0)
+					retryAll = true
+					break
+				}
+			} else if current.Offset != 0 || rule.Offset != 0 {
+				// Finish paginated recovery, then look at the head once more.
+				updates.notify(key, 0)
+			} else if messageID > current.Cursor {
+				// A push can arrive before the message is visible in history.
+				retry[key] = true
+			}
 		}
 	}
 }
 
-func (w *worker) checkMonitor(ctx context.Context, rule channelMonitor) error {
+func (w *worker) recordMonitorError(ctx context.Context, rule channelMonitor, err error) {
+	if err.Error() == rule.LastError {
+		return
+	}
+	if _, writeErr := w.queue.db.ExecContext(ctx, `UPDATE channel_monitors SET last_error=?
+		WHERE owner=? AND channel=? AND revision=?`, err.Error(), rule.Owner, monitorStorageKey(rule.Peer), rule.Revision); writeErr != nil && ctx.Err() == nil {
+		log.Print("无法保存自动下载状态")
+	}
+}
+
+func (w *worker) checkMonitor(ctx context.Context, rule channelMonitor) (channelMonitor, *bool, error) {
+	var joined *bool
 	if !rule.enabled() {
-		return nil
+		return rule, joined, nil
 	}
 	for _, id := range rule.Targets {
 		if _, ok := w.targets[id]; !ok {
-			return errors.New("所选下载目录不存在")
+			return rule, joined, errors.New("所选下载目录不存在")
 		}
 	}
 	// Bound each pass so a busy channel does not delay checking all the others.
@@ -205,14 +295,17 @@ func (w *worker) checkMonitor(ctx context.Context, rule channelMonitor) error {
 		}, monitorPageSize)
 		cancel()
 		if err != nil {
-			return err
+			return rule, joined, err
+		}
+		if page.ChannelJoined != nil {
+			joined = page.ChannelJoined
 		}
 		var status string
 		if page.Protected {
 			status = monitorProtected
 		}
-		if page.Done && rule.Offset == 0 && rule.LastError == status {
-			return nil
+		if page.Done && page.Highest <= rule.Cursor && rule.Offset == 0 && rule.LastError == status {
+			return rule, joined, nil
 		}
 		next := rule
 		next.Offset, next.Highest, next.LastError = page.Next, max(rule.Highest, page.Highest), status
@@ -231,23 +324,23 @@ func (w *worker) checkMonitor(ctx context.Context, rule channelMonitor) error {
 			}
 			task, err = w.prepareTask(task, rule.Owner)
 			if err != nil {
-				return err
+				return rule, joined, err
 			}
 			tasks = append(tasks, task)
 		}
 		applied, err := w.queue.advanceMonitor(ctx, rule, next, tasks)
 		if err != nil || !applied {
-			return err
+			return rule, joined, err
 		}
 		if len(tasks) != 0 {
 			w.signal()
 		}
 		if page.Done {
-			return nil
+			return next, joined, nil
 		}
 		rule = next
 	}
-	return nil
+	return rule, joined, nil
 }
 
 type sourceMessageDeleter interface {

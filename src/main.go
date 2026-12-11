@@ -17,7 +17,7 @@ import (
 
 const reloadExit = 76
 
-var version = "v0.1.36"
+var version = "v0.1.37"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -101,11 +101,12 @@ func serve(parent context.Context, cfg Config, demo bool, sessions *sessionStore
 		log.Print(err)
 		return 1
 	}
+	updates := newMonitorUpdates()
 	var source telegramSource
 	if demo {
 		source, err = setupDemo(cfg, q)
 	} else {
-		source, err = newAccount(ctx, cfg)
+		source, err = newAccount(ctx, cfg, updates)
 	}
 	if err != nil {
 		log.Print(err)
@@ -126,7 +127,12 @@ func serve(parent context.Context, cfg Config, demo bool, sessions *sessionStore
 	workerDone := make(chan struct{})
 	monitorDone := make(chan struct{})
 	go func() { defer close(workerDone); w.loop(ctx) }()
-	go func() { defer close(monitorDone); w.monitorLoop(ctx) }()
+	go func() {
+		defer close(monitorDone)
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		w.monitorLoop(ctx, updates, ticker.C)
+	}()
 	go func() { done <- server.Serve(listener) }()
 	log.Printf("Telegram 下载管理器 %s 监听 %s", version, listener.Addr())
 	exit := 0
