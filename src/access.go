@@ -32,12 +32,11 @@ func requestAccess(r *http.Request, trusted []netip.Prefix) (clientAccess, bool)
 	access := clientAccess{peer.Addr().WithZone("").Unmap(), r.TLS != nil}
 	forwarded := r.Header.Values("X-Forwarded-For")
 	protocol := r.Header.Values("X-Forwarded-Proto")
-	if !containsIP(trusted, access.ip) {
-		return access, len(forwarded) == 0 && len(protocol) == 0
-	}
-	if len(forwarded) == 0 && len(protocol) == 0 && r.URL.Path == "/health" &&
-		(r.Method == http.MethodGet || r.Method == http.MethodHead) {
+	if len(forwarded) == 0 && len(protocol) == 0 {
 		return access, true
+	}
+	if !containsIP(trusted, access.ip) {
+		return access, false
 	}
 	// The immediate trusted proxy sets the scheme and appends its client's address.
 	if len(protocol) != 1 || protocol[0] != "http" && protocol[0] != "https" {

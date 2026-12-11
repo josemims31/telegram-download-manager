@@ -8,7 +8,7 @@ unit=/etc/systemd/system/$service
 service_user=telegram-download-manager
 receipt=$project/.installed
 repository=josemims31/telegram-download-manager
-version=v0.1.34
+version=v0.1.35
 public_key=dqBBeCTFk4hiH8kUYc/Bgfm609x0JGJmiils4NvmTpA=
 usage='Usage: sudo bash install.sh [install [--lan] | uninstall]'
 
@@ -130,14 +130,12 @@ if (manifest.get("Version"), manifest.get("OS"), manifest.get("Arch")) != (sys.a
     sys.exit("Update manifest does not match the release or platform.")
 if manifest.get("Size") != binary.stat().st_size or manifest.get("SHA256") != checksum.hexdigest():
     sys.exit("The release binary did not pass its size and SHA-256 checks.")
-config = json.loads((stage / "config.example.json").read_text(encoding="utf-8"))
-config["webPassword"] = secrets.token_urlsafe(24)
-# Trust the example proxy address only when the administrator enables it.
-config["trustedProxies"] = []
-(stage / "config.json").write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
 current = Path(sys.argv[4])
-if sys.argv[5] == "--lan" and current.exists():
+if not current.exists():
+    config = json.loads((stage / "config.example.json").read_text(encoding="utf-8"))
+    config["webPassword"] = secrets.token_urlsafe(24)
+    (stage / "config.json").write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+elif sys.argv[5] == "--lan":
     config = json.loads(current.read_text(encoding="utf-8"))
     listen_key = next((key for key in reversed(config) if key.lower() == "listen"), "listen")
     if config.get(listen_key) != "0.0.0.0:10007":

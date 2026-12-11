@@ -13,7 +13,8 @@ import (
 func TestDashboardTransportAndTrustedProxy(t *testing.T) {
 	for _, test := range []struct {
 		name, peer, forwarded, forwardedPrefix, protocol, origin string
-		trusted, upstreamTrusted, restrict, secureCookie         bool
+		trusted, upstreamTrusted, trustPrivate, restrict         bool
+		secureCookie, requireHTTPS                               bool
 		want                                                     int
 	}{
 		{name: "LAN HTTP login", peer: "192.168.10.4:4000", origin: "http://example.com", want: 200},
@@ -21,7 +22,11 @@ func TestDashboardTransportAndTrustedProxy(t *testing.T) {
 		{name: "untrusted forwarding denied", peer: "192.168.10.4:4000", forwarded: "10.0.0.8", protocol: "https", origin: "https://example.com", want: 403},
 		{name: "trusted HTTPS login", peer: "127.0.0.1:4000", forwarded: "198.51.100.12", protocol: "https", origin: "https://example.com", trusted: true, restrict: true, secureCookie: true, want: 200},
 		{name: "client ACL after forwarding", peer: "127.0.0.1:4000", forwarded: "198.51.100.13", protocol: "https", origin: "https://example.com", trusted: true, restrict: true, want: 403},
-		{name: "trusted peer requires headers", peer: "127.0.0.1:4000", origin: "http://example.com", trusted: true, want: 403},
+		{name: "loopback HTTP direct login with proxy enabled", peer: "127.0.0.1:4000", origin: "http://example.com", trusted: true, want: 200},
+		{name: "private HTTP direct login with proxy enabled", peer: "192.168.10.4:4000", origin: "http://example.com", trustPrivate: true, want: 200},
+		{name: "trusted private HTTPS proxy", peer: "10.0.0.8:4000", forwarded: "198.51.100.12", protocol: "https", origin: "https://example.com", trustPrivate: true, secureCookie: true, want: 200},
+		{name: "require HTTPS for direct requests", peer: "172.20.1.2:4000", origin: "http://example.com", trustPrivate: true, requireHTTPS: true, want: 403},
+		{name: "reject incomplete proxy headers", peer: "192.168.10.4:4000", forwarded: "198.51.100.12", origin: "https://example.com", trustPrivate: true, want: 403},
 		{name: "client supplied prefix does not bypass ACL", peer: "127.0.0.1:4000", forwarded: "198.51.100.12, 198.51.100.13", protocol: "https", origin: "https://example.com", trusted: true, restrict: true, want: 403},
 		{name: "nginx appends client to supplied prefix", peer: "127.0.0.1:4000", forwarded: "untrusted value, 198.51.100.12", protocol: "https", origin: "https://example.com", trusted: true, restrict: true, secureCookie: true, want: 200},
 		{name: "trusted upstream proxy with multiple header lines", peer: "127.0.0.1:4000", forwardedPrefix: "198.51.100.12", forwarded: "10.0.0.8", protocol: "https", origin: "https://example.com", trusted: true, upstreamTrusted: true, restrict: true, secureCookie: true, want: 200},
@@ -32,12 +37,16 @@ func TestDashboardTransportAndTrustedProxy(t *testing.T) {
 		{name: "origin scheme must match", peer: "127.0.0.1:4000", forwarded: "198.51.100.12", protocol: "https", origin: "http://example.com", trusted: true, want: 403},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			cfg := Config{WebPassword: "an-isolated-test-password"}
+			cfg := Config{WebPassword: "an-isolated-test-password", SecureCookies: test.requireHTTPS}
 			if test.trusted {
 				cfg.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
 			}
 			if test.upstreamTrusted {
 				cfg.TrustedProxies = append(cfg.TrustedProxies, netip.MustParsePrefix("10.0.0.8/32"))
+			}
+			if test.trustPrivate {
+				cfg.TrustedProxies = append(cfg.TrustedProxies, netip.MustParsePrefix("10.0.0.0/8"),
+					netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16"))
 			}
 			if test.restrict {
 				cfg.AllowedClients = []netip.Prefix{netip.MustParsePrefix("198.51.100.12/32")}
@@ -52,6 +61,8 @@ func TestDashboardTransportAndTrustedProxy(t *testing.T) {
 			}
 			if test.forwarded != "" {
 				r.Header.Add("X-Forwarded-For", test.forwarded)
+			}
+			if test.protocol != "" {
 				r.Header.Set("X-Forwarded-Proto", test.protocol)
 			}
 			w := httptest.NewRecorder()

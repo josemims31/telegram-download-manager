@@ -81,7 +81,7 @@ sudo -u telegram-download-manager ./tdm serve
 
 ### 配置
 
-一键安装会从 [配置模板](config/config.example.json) 创建 `config/config.json` 并生成后台密码。后台管理密码从 `webPassword` 读取，Telegram 登录会话保存在 `stateDir`。相对路径以 `config/` 为基准，配置文件权限为 0600。
+全新安装会从 [配置模板](config/config.example.json) 创建 `config/config.json`，仅随机生成 `webPassword`。常规升级保留已有配置。Telegram 登录会话保存在 `stateDir`。相对路径以 `config/` 为基准，配置文件权限为 0600。
 
 | 设置 | 含义 |
 |---|---|
@@ -90,6 +90,7 @@ sudo -u telegram-download-manager ./tdm serve
 | `destinations` | 在配置文件初始化，也可在「设置 → 下载目录」添加、编辑或选择本机已有目录。添加任务时可勾选多个。已入队后请保持目标 ID 和路径一致。 |
 | `concurrentDownloads` | 同时下载文件数上限，支持 1 至 5，默认 5，可在「设置 → 下载」修改。 |
 | `allowedClients` | 可选的客户端 CIDR 网段。配置后只允许这些网段访问后台。 |
+| `trustedProxies` | 允许发送 `X-Forwarded-For` 和 `X-Forwarded-Proto` 的代理来源。全新安装信任 `127.0.0.1/32`、`10.0.0.0/8`、`172.16.0.0/12` 和 `192.168.0.0/16`。 |
 
 下载目录示例
 

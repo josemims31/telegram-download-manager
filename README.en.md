@@ -81,7 +81,7 @@ sudo -u telegram-download-manager ./tdm serve
 
 ### Configuration
 
-The installer creates `config/config.json` from the [configuration template](config/config.example.json) and generates an admin password. The password comes from `webPassword`. The Telegram sign-in session is stored in `stateDir`. Relative paths are resolved from `config/`. Keep the configuration file at mode 0600.
+On a fresh installation, the installer copies settings from the [configuration template](config/config.example.json) into `config/config.json` and generates only the `webPassword` value. A regular upgrade preserves the existing configuration. The Telegram sign-in session is stored in `stateDir`. Relative paths are resolved from `config/`. Keep the configuration file at mode 0600.
 
 | Setting | Description |
 |---|---|
@@ -90,6 +90,7 @@ The installer creates `config/config.json` from the [configuration template](con
 | `destinations` | Set initial destinations here or manage them under **Settings → Download destinations**. Keep destination IDs and paths stable after adding tasks to the queue. |
 | `concurrentDownloads` | Max files downloaded simultaneously, from 1 to 5. Defaults to 5. Also available under **Settings → Download**. |
 | `allowedClients` | Optional list of CIDR ranges allowed to access the dashboard. |
+| `trustedProxies` | Sources allowed to supply `X-Forwarded-For` and `X-Forwarded-Proto`. Fresh installations trust `127.0.0.1/32`, `10.0.0.0/8`, `172.16.0.0/12`, and `192.168.0.0/16`. |
 
 Example destination list
 

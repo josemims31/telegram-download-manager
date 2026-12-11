@@ -2,7 +2,7 @@
   "listen": "0.0.0.0:10007",
   "webPassword": "替换为专用的长密码",
   "secureCookies": false,
-  "trustedProxies": ["127.0.0.1/32"],
+  "trustedProxies": ["127.0.0.1/32", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
   "stateDir": "../data/state",
   "concurrentDownloads": 5,
   "telegram": {
