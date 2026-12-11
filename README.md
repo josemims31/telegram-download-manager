@@ -31,9 +31,12 @@
 ### 一键安装
 
 ```sh
-installer=$(mktemp)
-curl -fsSL https://raw.githubusercontent.com/josemims31/telegram-download-manager/refs/heads/main/install.sh -o "$installer" && sudo bash "$installer"
-rm -f "$installer"
+(
+  installer=$(mktemp) || exit 1
+  trap 'rm -f -- "$installer"' EXIT
+  curl -fsSL https://raw.githubusercontent.com/josemims31/telegram-download-manager/main/install.sh -o "$installer" &&
+  sudo bash "$installer"
+)
 ```
 
 适用于 Linux x86-64 和 ARM64，需要 systemd、curl、OpenSSL 3 和 Python 3。脚本验证签名安装包，将项目安装到 `/opt/telegram-download-manager`，然后启动服务并设置开机自启。首次安装会显示自动生成的后台密码。已下载源码时，可在项目根目录直接执行 `sudo bash install.sh`。
@@ -129,7 +132,7 @@ SMB 使用原生签名连接，目标共享及子目录应已存在。WebDAV 需
 
 ## 更新
 
-在服务器终端重新执行[一键安装命令](#一键安装)即可更新。脚本按当前机器的架构选择并验证签名安装包，替换程序并重启 `tdm`。现有配置、Telegram 登录会话和下载文件会保留。
+在服务器终端重新执行[一键安装命令](#一键安装)即可更新。脚本每次运行都会查询 GitHub 的最新正式版，下载并验证对应架构的签名安装包，然后替换程序并重启 `tdm`。现有配置、Telegram 登录会话和下载文件会保留。
 
 更新后可运行 `/opt/telegram-download-manager/tdm version` 查看当前版本。
 

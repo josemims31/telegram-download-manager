@@ -17,7 +17,7 @@ import (
 
 const reloadExit = 76
 
-var version = "v0.1.40"
+var version = "v0.1.41"
 
 func main() {
 	os.Exit(run(os.Args[1:]))

@@ -8,7 +8,6 @@ unit=/etc/systemd/system/$service
 service_user=telegram-download-manager
 receipt=$project/.installed
 repository=josemims31/telegram-download-manager
-version=v0.1.40
 public_key=dqBBeCTFk4hiH8kUYc/Bgfm609x0JGJmiils4NvmTpA=
 usage='Usage: sudo bash install.sh [install [--lan] | uninstall]'
 
@@ -94,9 +93,18 @@ systemctl show -p Version --value >/dev/null
 stage=$(mktemp -d "$project/.install.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 download() {
+    local url=$1 output=$2 limit=$3
+    shift 3
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-        --connect-timeout 15 --max-time 180 --max-filesize "$3" --output "$2" "$1"
+        --connect-timeout 15 --max-time 180 --max-filesize "$limit" "$@" --output "$output" "$url"
 }
+
+download "https://api.github.com/repos/$repository/releases/latest" "$stage/release.json" 1048576 \
+    --header 'Accept: application/vnd.github+json' --header 'Cache-Control: no-cache' ||
+    fail 'Could not check the latest GitHub release. Try again later.'
+version=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])' < "$stage/release.json") ||
+    fail 'Could not read the latest GitHub release tag.'
+[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'The latest GitHub release tag is not a supported version.'
 
 release="https://github.com/$repository/releases/download/$version"
 asset="tdm-install-linux-$arch"

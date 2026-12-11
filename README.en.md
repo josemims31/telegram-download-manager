@@ -31,9 +31,12 @@ Sign in with your own API ID and hash. The service uses Telegram's documented MT
 ### One-command installation
 
 ```sh
-installer=$(mktemp)
-curl -fsSL https://raw.githubusercontent.com/josemims31/telegram-download-manager/refs/heads/main/install.sh -o "$installer" && sudo bash "$installer"
-rm -f "$installer"
+(
+  installer=$(mktemp) || exit 1
+  trap 'rm -f -- "$installer"' EXIT
+  curl -fsSL https://raw.githubusercontent.com/josemims31/telegram-download-manager/main/install.sh -o "$installer" &&
+  sudo bash "$installer"
+)
 ```
 
 The installer supports Linux x86-64 and ARM64 and requires systemd, curl, OpenSSL 3, and Python 3. It verifies the signed release, installs it in `/opt/telegram-download-manager`, starts the service, and enables it at boot. The first installation prints the generated admin password. From a source checkout you can run `sudo bash install.sh`.
@@ -129,7 +132,7 @@ Run `tdm serve --config preview.json --demo` with a separate configuration file 
 
 ## Updates
 
-Rerun the [installation command](#one-command-installation) in the server terminal to update. The installer selects and verifies the signed package for the machine, replaces the executable, and restarts `tdm`. It preserves the existing configuration, Telegram sign-in sessions, and downloads.
+Rerun the [installation command](#one-command-installation) in the server terminal to update. Each run checks GitHub for the latest stable release, verifies the signed package for the machine, replaces the executable, and restarts `tdm`. It preserves the existing configuration, Telegram sign-in sessions, and downloads.
 
 Run `/opt/telegram-download-manager/tdm version` to confirm the installed version.
 
