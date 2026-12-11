@@ -8,6 +8,9 @@ const labels = {
 const typeLabel = { local: '本地', smb: 'SMB', webdav: 'WebDAV' };
 const statusLabels = { waiting: '等待中', running: '进行中', done: '已完成', failed: '失败', paused: '已暂停', canceled: '已取消' };
 let session;
+let accountKey = 'primary';
+let linkSelections;
+let linkPreferenceWrites = Promise.resolve();
 let activePage = '';
 let filter = 'all';
 let queueBusy = false;
@@ -84,13 +87,8 @@ function showLogin() {
 }
 
 function fillDestinations() {
-    let lastLinkTargets;
-    try {
-        const saved = JSON.parse(localStorage.getItem('tdm-link-targets'));
-        if (Array.isArray(saved)) lastLinkTargets = new Set(saved);
-    } catch {}
     for (const container of document.querySelectorAll('[data-destinations]')) {
-        const remembered = container.closest('#new-link') && session.destinations.some(item => lastLinkTargets?.has(item.ID));
+        const remembered = container.closest('#new-link') ? linkSelections.targets : null;
         container.replaceChildren();
         for (const [index, item] of session.destinations.entries()) {
             const label = element('label');
@@ -98,12 +96,80 @@ function fillDestinations() {
             input.type = 'checkbox';
             input.name = 'target';
             input.value = item.ID;
-            input.checked = remembered ? lastLinkTargets.has(item.ID) : index === 0;
+            input.checked = remembered ? remembered.includes(item.ID) : index === 0;
             label.append(input, document.createTextNode(item.Name), element('span', t(typeLabel[item.Type])));
             container.append(label);
         }
     }
     $('file-target').replaceChildren(...session.destinations.map(d => new Option(d.Name, d.ID)));
+}
+
+function accountURL(path, key = accountKey) {
+    return path + (path.includes('?') ? '&' : '?') + new URLSearchParams({ account: key });
+}
+
+function accountName(account, index) {
+    const label = account.Key === 'primary' ? t('主账号') : t('账号 {number}', { number: index + 1 });
+    return account.Label ? [account.Label, label].join(' · ') : label;
+}
+
+function fillLinkAccounts() {
+    const rows = session.accounts.map((account, index) => {
+        const label = element('label');
+        const input = element('input');
+        input.type = 'checkbox';
+        input.name = 'account';
+        input.value = account.Key;
+        input.checked = linkSelections.accounts.includes(account.Key);
+        label.append(input, document.createTextNode(accountName(account, index)));
+        if (account.Step !== 'ready') label.append(element('span', t(account.Step === 'offline' ? '重新连接中' : '未登录')));
+        return label;
+    });
+    $('link-accounts').replaceChildren(...rows);
+}
+
+function applyAccounts(accounts, key = accountKey, force = false) {
+    const next = accounts.find(a => a.Key === key) || accounts[0];
+    if (!next) return;
+    const previous = session.account;
+    const changed = next.Key !== accountKey || next.Step !== previous?.Step ||
+        next.Label !== previous?.Label || next.PasswordHint !== previous?.PasswordHint;
+    const listChanged = force || JSON.stringify(accounts) !== JSON.stringify(session.accounts);
+    if (next.Key !== accountKey) {
+        $('chat').value = '';
+        $('dialogs').replaceChildren();
+    }
+    accountKey = next.Key;
+    session.accounts = accounts;
+    if (listChanged) {
+        $('telegram-account-select').replaceChildren(...accounts.map((a, i) => new Option(accountName(a, i), a.Key)));
+        fillLinkAccounts();
+    }
+    $('telegram-account-select').value = accountKey;
+    $('telegram-add-account').hidden = session.demo || next.Step === 'config';
+    if (changed || force) syncAccount(next);
+}
+
+function selectedLinkPreferences() {
+    const form = new FormData($('new-link'));
+    return { accounts: form.getAll('account'), targets: form.getAll('target') };
+}
+
+function writeLinkPreferences(action) {
+    const pending = linkPreferenceWrites.then(action);
+    linkPreferenceWrites = pending.catch(() => {});
+    return pending;
+}
+
+function initializeLinkPreferences() {
+    if (session.linkPreferences) return session.linkPreferences;
+    let targets = session.destinations.slice(0, 1).map(dest => dest.ID);
+    try {
+        const saved = JSON.parse(localStorage.getItem('tdm-link-targets'));
+        const valid = Array.isArray(saved) && saved.filter(id => session.destinations.some(d => d.ID === id));
+        if (valid?.length) targets = valid;
+    } catch {}
+    return { accounts: [(session.accounts.find(a => a.Step === 'ready') || session.accounts[0]).Key], targets };
 }
 
 function syncAccount(account) {
@@ -147,7 +213,8 @@ async function start() {
     $('dashboard').hidden = false;
     $('demo').hidden = !session.demo;
     $('version').textContent = session.version;
-    syncAccount(session.account);
+    linkSelections = initializeLinkPreferences();
+    applyAccounts(session.accounts, accountKey, true);
     fillDestinations();
     renderPage();
     return true;
@@ -176,6 +243,7 @@ function renderPage() {
         void refreshAccount();
         document.dispatchEvent(new Event('account-monitors'));
     }
+    if (page === 'link' || page === 'history') void refreshAccount();
     if (page === 'settings') document.dispatchEvent(new Event('settings-open'));
 }
 
@@ -207,19 +275,30 @@ $('logout').addEventListener('click', async () => {
 window.addEventListener('hashchange', renderPage);
 
 submit($('new-link'), async fields => {
-    const targets = fields.getAll('target');
-    await request('/manage/link', { links: fields.get('links').split(/\r?\n/).map(s => s.trim()).filter(Boolean),
-        targets });
-    try { localStorage.setItem('tdm-link-targets', JSON.stringify(targets)); } catch {}
+    const options = selectedLinkPreferences();
+    linkSelections = options;
+    await writeLinkPreferences(() => request('/manage/link', {
+        links: fields.get('links').split(/\r?\n/).map(s => s.trim()).filter(Boolean), ...options,
+    }));
     $('links').value = '';
     location.hash = 'queue';
+});
+$('new-link').addEventListener('change', event => {
+    if (event.target.type !== 'checkbox') return;
+    const current = session;
+    const options = selectedLinkPreferences();
+    linkSelections = options;
+    void writeLinkPreferences(async () => {
+        if (session !== current) return;
+        await request('/manage/link/preferences', options, 'PUT');
+    }).catch(err => { if (session === current) notice(err.message, true); });
 });
 
 function day(value) { return value ? Math.floor(new Date(value + 'T00:00:00').getTime() / 1000) : 0; }
 submit($('new-history'), async fields => {
     const input = fields.get('chat').trim();
     const match = [...$('dialogs').options].find(option => option.value === input);
-    await request('/manage/history', { chat: match?.dataset.key || input, mode: fields.get('mode'),
+    await request('/manage/history', { chat: match?.dataset.key || input, mode: fields.get('mode'), account: accountKey,
         limit: Number(fields.get('limit')), offset: Number(fields.get('offset')), from: day(fields.get('from')), before: day(fields.get('before')),
         targets: fields.getAll('target') });
     location.hash = 'queue';
@@ -227,7 +306,7 @@ submit($('new-history'), async fields => {
 $('get-dialogs').addEventListener('click', async event => {
     event.currentTarget.disabled = true;
     try {
-        const items = await request('/manage/dialogs');
+        const items = await request(accountURL('/manage/dialogs'));
         const name = item => item.migrated ? t('{name}（迁移前）', { name: item.title }) : item.title;
         $('dialogs').replaceChildren(...items.map(item => {
             const option = new Option('', name(item) + ' (' + item.key + ')');
@@ -379,15 +458,13 @@ setInterval(refreshQueue, 1300);
 setInterval(paintQueueTransfers, 1000);
 
 async function refreshAccount() {
-    if (!session || activePage !== 'account') return;
-    const previous = session.account;
+    if (!session || !['account', 'link', 'history'].includes(activePage)) return;
+    const previous = session.accounts;
+    const current = session;
     try {
-        const result = await request('/manage/account');
-        if (session?.account === previous &&
-            (result.Step !== previous.Step || result.Label !== previous.Label || result.PasswordHint !== previous.PasswordHint)) {
-            syncAccount(result);
-        }
-    } catch (e) { if (session) notice(e.message, true); }
+        const accounts = await request('/manage/accounts');
+        if (session === current && session.accounts === previous) applyAccounts(accounts);
+    } catch (e) { if (session === current) notice(e.message, true); }
 }
 setInterval(refreshAccount, 5000);
 
@@ -542,12 +619,27 @@ $('file-confirm').addEventListener('close', async () => {
 });
 
 submit($('telegram-login'), async data => {
-    const result = await request('/manage/account', { step: $('telegram-login').dataset.step, value: data.get('value') });
-    syncAccount(result);
+    const key = accountKey;
+    const result = await request('/manage/account', { account: key, step: $('telegram-login').dataset.step, value: data.get('value') });
+    applyAccounts(session.accounts.map(a => a.Key === key ? { Key: key, ...result } : a));
+});
+$('telegram-account-select').addEventListener('change', event => applyAccounts(session.accounts, event.target.value));
+$('telegram-add-account').addEventListener('click', async () => {
+    const add = $('telegram-add-account');
+    add.disabled = true;
+    try {
+        const account = await request('/manage/accounts', {});
+        applyAccounts([...session.accounts, account], account.Key);
+    } catch (err) { notice(err.message, true); }
+    finally { add.disabled = false; }
 });
 for (const [id, step] of [['telegram-logout', 'logout'], ['telegram-reset', 'reset']]) {
     $(id).addEventListener('click', async () => {
-        try { syncAccount(await request('/manage/account', { step, value: '' })); }
+        const key = accountKey;
+        try {
+            const result = await request('/manage/account', { account: key, step, value: '' });
+            applyAccounts(session.accounts.map(a => a.Key === key ? { Key: key, ...result } : a));
+        }
         catch (e) { notice(e.message, true); }
     });
 }

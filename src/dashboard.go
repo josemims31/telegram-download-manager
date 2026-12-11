@@ -91,8 +91,11 @@ func (d *dashboard) routes() http.Handler {
 	protected("GET /manage/monitors", d.listMonitors)
 	protected("PUT /manage/monitors", d.putMonitor)
 	protected("DELETE /manage/monitors", d.removeMonitor)
-	protected("GET /manage/account", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, d.worker.source.state()) })
+	protected("GET /manage/account", d.getAccount)
 	protected("POST /manage/account", d.account)
+	protected("GET /manage/accounts", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, d.accountViews()) })
+	protected("POST /manage/accounts", d.addAccount)
+	protected("PUT /manage/link/preferences", d.putLinkPreferences)
 	protected("GET /manage/files", d.files)
 	protected("GET /manage/download", d.file)
 	protected("GET /manage/thumbnail", d.file)
@@ -225,7 +228,13 @@ func (d *dashboard) state(w http.ResponseWriter, r *http.Request) {
 	for _, target := range d.cfg.Destinations {
 		list = append(list, publicDestination{target.ID, target.Name, target.Type})
 	}
-	respond(w, 200, map[string]any{"csrf": s.CSRF, "destinations": list, "account": d.worker.source.state(), "version": version, "demo": d.demo})
+	preferences, err := d.worker.queue.linkPreferences(r.Context())
+	if err != nil {
+		problem(w, 500, err)
+		return
+	}
+	respond(w, 200, map[string]any{"csrf": s.CSRF, "destinations": list, "account": d.worker.source.state(),
+		"accounts": d.accountViews(), "linkPreferences": preferences, "version": version, "demo": d.demo})
 }
 
 type taskView struct {
@@ -278,8 +287,9 @@ func (d *dashboard) queueAction(w http.ResponseWriter, r *http.Request) {
 
 func (d *dashboard) enqueueLink(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Links   []string
-		Targets []string
+		Links    []string
+		Targets  []string
+		Accounts []string
 	}
 	if !readJSON(w, r, &input) {
 		return
@@ -288,8 +298,17 @@ func (d *dashboard) enqueueLink(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, errors.New("请选择下载目录，每次可添加 1 至 100 条链接"))
 		return
 	}
-	if d.worker.source.state().Step != "ready" {
-		problem(w, 409, errLogin)
+	keys := input.Accounts
+	if keys == nil {
+		keys = []string{primaryAccount}
+	}
+	if len(keys) == 0 {
+		problem(w, 400, errors.New("请选择至少一个 Telegram 账号"))
+		return
+	}
+	owners, err := d.linkOwners(keys, true)
+	if err != nil {
+		problem(w, 409, err)
 		return
 	}
 	var list []Task
@@ -299,9 +318,17 @@ func (d *dashboard) enqueueLink(w http.ResponseWriter, r *http.Request) {
 			problem(w, 400, err)
 			return
 		}
-		list = append(list, Task{Kind: "download", Input: peer, Post: post, Name: fmt.Sprintf("%s / %d", peer, post), Targets: input.Targets})
+		task := Task{Kind: "download", Input: peer, Post: post, Name: fmt.Sprintf("%s / %d", peer, post), Targets: input.Targets}
+		if len(owners) > 1 {
+			task.Accounts = owners
+		}
+		list = append(list, task)
 	}
-	if err := d.worker.addMany(r.Context(), list); err != nil {
+	var preferences *linkPreferences
+	if input.Accounts != nil {
+		preferences = &linkPreferences{Accounts: keys, Targets: input.Targets}
+	}
+	if err := d.worker.addFor(r.Context(), owners[0], list, preferences); err != nil {
 		problem(w, 500, err)
 		return
 	}
@@ -324,7 +351,7 @@ func (d *dashboard) targetsAllowed(list []string) bool {
 
 func (d *dashboard) enqueueHistory(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Chat, Mode                  string
+		Chat, Mode, Account         string
 		Limit, Offset, From, Before int
 		Targets                     []string
 	}
@@ -340,14 +367,20 @@ func (d *dashboard) enqueueHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	p, err := d.worker.source.resolve(ctx, input.Chat)
+	source := d.telegramAccount(input.Account)
+	if source == nil || source.state().Step != "ready" {
+		problem(w, 409, errLogin)
+		return
+	}
+	owner := source.state().ID
+	p, err := source.resolve(ctx, input.Chat)
 	if err != nil {
 		problem(w, 400, err)
 		return
 	}
 	task := Task{Kind: "history", Name: p.Title, Peer: p, Targets: input.Targets, Limit: input.Limit, Cursor: input.Offset, From: input.From, Before: input.Before}
 	if task.Cursor == 0 && input.From == 0 && input.Before == 0 && input.Mode != "rescan" {
-		position, err := d.worker.queue.position(ctx, scopeOf(d.worker.source.state().ID, p, input.Targets))
+		position, err := d.worker.queue.position(ctx, scopeOf(owner, p, input.Targets))
 		if err != nil {
 			problem(w, 500, err)
 			return
@@ -358,7 +391,11 @@ func (d *dashboard) enqueueHistory(w http.ResponseWriter, r *http.Request) {
 			task.MinID = position.Newest
 		}
 	}
-	if err := d.worker.add(ctx, task); err != nil {
+	if current := source.state(); current.ID != owner || current.Step != "ready" {
+		problem(w, 409, errLogin)
+		return
+	}
+	if err := d.worker.addFor(ctx, owner, []Task{task}, nil); err != nil {
 		problem(w, 500, err)
 		return
 	}
@@ -368,7 +405,12 @@ func (d *dashboard) enqueueHistory(w http.ResponseWriter, r *http.Request) {
 func (d *dashboard) dialogs(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	p, err := d.worker.source.dialogs(ctx)
+	source := d.telegramAccount(r.URL.Query().Get("account"))
+	if source == nil {
+		problem(w, 404, errLogin)
+		return
+	}
+	p, err := source.dialogs(ctx)
 	if err != nil {
 		problem(w, 400, err)
 		return
@@ -398,8 +440,49 @@ func (d *dashboard) dialogs(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, result)
 }
 
+func (d *dashboard) telegramAccount(key string) telegramSource {
+	if key == "" || key == primaryAccount {
+		return d.worker.source
+	}
+	if d.worker.accounts != nil {
+		if account := d.worker.accounts.get(key); account != nil {
+			return account
+		}
+	}
+	return nil
+}
+
+func (d *dashboard) accountViews() []accountView {
+	if d.worker.accounts != nil {
+		return d.worker.accounts.views()
+	}
+	return []accountView{{primaryAccount, d.worker.source.state()}}
+}
+
+func (d *dashboard) getAccount(w http.ResponseWriter, r *http.Request) {
+	source := d.telegramAccount(r.URL.Query().Get("account"))
+	if source == nil {
+		problem(w, 404, errLogin)
+		return
+	}
+	respond(w, 200, source.state())
+}
+
+func (d *dashboard) addAccount(w http.ResponseWriter, r *http.Request) {
+	if d.worker.accounts == nil {
+		problem(w, 400, errors.New("当前模式无法添加 Telegram 账号"))
+		return
+	}
+	view, err := d.worker.accounts.add(d.worker)
+	if err != nil {
+		problem(w, 400, err)
+		return
+	}
+	respond(w, 201, view)
+}
+
 func (d *dashboard) account(w http.ResponseWriter, r *http.Request) {
-	var input struct{ Step, Value string }
+	var input struct{ Step, Value, Account string }
 	if !readJSON(w, r, &input) {
 		return
 	}
@@ -409,11 +492,22 @@ func (d *dashboard) account(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	if err := d.worker.source.login(ctx, input.Step, input.Value); err != nil {
+	source := d.telegramAccount(input.Account)
+	if source == nil {
+		problem(w, 404, errLogin)
+		return
+	}
+	var err error
+	if a, ok := source.(*account); ok && d.worker.accounts != nil {
+		err = d.worker.accounts.login(ctx, a, input.Step, input.Value)
+	} else {
+		err = source.login(ctx, input.Step, input.Value)
+	}
+	if err != nil {
 		problem(w, 400, err)
 		return
 	}
-	respond(w, 200, d.worker.source.state())
+	respond(w, 200, source.state())
 }
 
 func (d *dashboard) openDirectory(w http.ResponseWriter, r *http.Request, id string) (volume, bool) {

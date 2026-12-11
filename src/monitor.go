@@ -154,6 +154,10 @@ func (w *worker) wakeMonitors() {
 }
 
 func (w *worker) monitorLoop(ctx context.Context, updates *monitorUpdates, fallback <-chan time.Time) {
+	w.monitorAccount(ctx, w.source, updates, fallback, w.monitorWake)
+}
+
+func (w *worker) monitorAccount(ctx context.Context, source telegramSource, updates *monitorUpdates, fallback <-chan time.Time, edited <-chan struct{}) {
 	joinedChannels := make(map[string]bool)
 	retry := make(map[string]bool)
 	var owner int64
@@ -175,12 +179,12 @@ func (w *worker) monitorLoop(ctx context.Context, updates *monitorUpdates, fallb
 			for key := range retry {
 				peers[key] = 0
 			}
-		case <-w.monitorWake:
+		case <-edited:
 			all = true
 		case <-updates.wake:
 			peers, all = updates.take()
 		}
-		state := w.source.state()
+		state := source.state()
 		if state.Step != "ready" {
 			continue
 		}
@@ -226,7 +230,7 @@ func (w *worker) monitorLoop(ctx context.Context, updates *monitorUpdates, fallb
 			if !all && messageID > 0 && rule.Offset == 0 && messageID <= rule.Cursor {
 				continue
 			}
-			current, joined, err := w.checkMonitor(ctx, rule)
+			current, joined, err := w.checkMonitorFor(ctx, source, rule)
 			if ctx.Err() != nil {
 				return
 			}
@@ -237,7 +241,7 @@ func (w *worker) monitorLoop(ctx context.Context, updates *monitorUpdates, fallb
 					joinedChannels[key] = *joined
 				} else if _, known := joinedChannels[key]; !known {
 					joinedChannels[key] = messageID > 0
-					if a, ok := w.source.(*account); ok && err == nil && messageID == 0 {
+					if a, ok := source.(*account); ok && err == nil && messageID == 0 {
 						op, cancel := context.WithTimeout(ctx, 5*time.Second)
 						if member := a.monitorChannelMembership(op, rule); member != nil {
 							joinedChannels[key] = *member
@@ -278,6 +282,10 @@ func (w *worker) recordMonitorError(ctx context.Context, rule channelMonitor, er
 }
 
 func (w *worker) checkMonitor(ctx context.Context, rule channelMonitor) (channelMonitor, *bool, error) {
+	return w.checkMonitorFor(ctx, w.source, rule)
+}
+
+func (w *worker) checkMonitorFor(ctx context.Context, source telegramSource, rule channelMonitor) (channelMonitor, *bool, error) {
 	var joined *bool
 	if !rule.enabled() {
 		return rule, joined, nil
@@ -290,7 +298,7 @@ func (w *worker) checkMonitor(ctx context.Context, rule channelMonitor) (channel
 	// Bound each pass so a busy channel does not delay checking all the others.
 	for range 3 {
 		op, cancel := context.WithTimeout(ctx, 15*time.Second)
-		page, err := w.source.history(op, Task{
+		page, err := source.history(op, Task{
 			Owner: rule.Owner, Peer: rule.Peer, Cursor: rule.Offset, MinID: rule.Cursor, monitorCheck: true,
 		}, monitorPageSize)
 		cancel()
@@ -348,7 +356,7 @@ type sourceMessageDeleter interface {
 }
 
 func (w *worker) cleanSourceMessage(ctx context.Context, owner int64) {
-	source, ok := w.source.(sourceMessageDeleter)
+	source, ok := w.sourceForOwner(owner).(sourceMessageDeleter)
 	if !ok {
 		return
 	}
@@ -446,7 +454,12 @@ func (d *dashboard) listMonitors(w http.ResponseWriter, r *http.Request) {
 		DeleteAfter, Broadcast  bool
 	}
 	result := make([]view, 0)
-	state := d.worker.source.state()
+	source := d.telegramAccount(r.URL.Query().Get("account"))
+	if source == nil {
+		problem(w, 404, errLogin)
+		return
+	}
+	state := source.state()
 	if state.Step == "ready" && !d.demo {
 		rules, err := d.worker.queue.monitors(r.Context(), state.ID)
 		if err != nil {
@@ -471,7 +484,12 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &input) {
 		return
 	}
-	state := d.worker.source.state()
+	source := d.telegramAccount(r.URL.Query().Get("account"))
+	if source == nil {
+		problem(w, 404, errLogin)
+		return
+	}
+	state := source.state()
 	if state.Step != "ready" || d.demo {
 		problem(w, 409, errLogin)
 		return
@@ -505,7 +523,7 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var err error
-		peer, err = d.worker.source.resolve(ctx, ref)
+		peer, err = source.resolve(ctx, ref)
 		if err != nil {
 			problem(w, 400, err)
 			return
@@ -514,7 +532,7 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 	rule, err := q.monitor(ctx, state.ID, peer)
 	if errors.Is(err, sql.ErrNoRows) {
 		if knownKey {
-			resolved, err := d.worker.source.resolve(ctx, peer.key())
+			resolved, err := source.resolve(ctx, peer.key())
 			if err != nil {
 				problem(w, 400, err)
 				return
@@ -551,7 +569,7 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 	rule.MediaTypes = mediaTypes
 	resetCursor := rule.enabled() && !wasEnabled
 	if resetCursor {
-		page, err := d.worker.source.history(ctx, Task{Owner: state.ID, Peer: rule.Peer, monitorCheck: true}, 1)
+		page, err := source.history(ctx, Task{Owner: state.ID, Peer: rule.Peer, monitorCheck: true}, 1)
 		if err != nil {
 			problem(w, 400, err)
 			return
@@ -560,7 +578,7 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 	}
 	d.worker.monitorMu.Lock()
 	defer d.worker.monitorMu.Unlock()
-	if current := d.worker.source.state(); current.Step != "ready" || current.ID != state.ID {
+	if current := source.state(); current.Step != "ready" || current.ID != state.ID {
 		problem(w, 409, errLogin)
 		return
 	}
@@ -573,7 +591,11 @@ func (d *dashboard) putMonitor(w http.ResponseWriter, r *http.Request) {
 		problem(w, 409, errors.New("会话设置已变化，请重新打开账号页"))
 		return
 	}
-	d.worker.wakeMonitors()
+	if a, ok := source.(*account); ok {
+		a.monitorUpdates.notify(peer.key(), 0)
+	} else {
+		d.worker.wakeMonitors()
+	}
 	respond(w, 200, map[string]bool{"ok": true})
 }
 
@@ -582,7 +604,12 @@ func (d *dashboard) removeMonitor(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &input) {
 		return
 	}
-	state := d.worker.source.state()
+	source := d.telegramAccount(r.URL.Query().Get("account"))
+	if source == nil {
+		problem(w, 404, errLogin)
+		return
+	}
+	state := source.state()
 	if state.Step != "ready" || d.demo {
 		problem(w, 409, errLogin)
 		return
@@ -598,6 +625,10 @@ func (d *dashboard) removeMonitor(w http.ResponseWriter, r *http.Request) {
 		problem(w, 500, errors.New("无法保存自动下载设置"))
 		return
 	}
-	d.worker.wakeMonitors()
+	if a, ok := source.(*account); ok {
+		a.monitorUpdates.notify("", 0)
+	} else {
+		d.worker.wakeMonitors()
+	}
 	respond(w, 200, map[string]bool{"ok": true})
 }

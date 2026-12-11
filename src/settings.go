@@ -104,7 +104,7 @@ func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 		if cfg.Telegram.APIHash == "" && cfg.Telegram.APIID != 0 && cfg.Telegram.APIID == d.cfg.Telegram.APIID {
 			cfg.Telegram.APIHash = d.cfg.Telegram.APIHash
 		}
-		if cfg.Telegram != d.cfg.Telegram && d.worker.source.state().Label != "" {
+		if cfg.Telegram != d.cfg.Telegram && slices.ContainsFunc(d.accountViews(), func(a accountView) bool { return a.Label != "" }) {
 			problem(w, 409, errors.New("请先退出 Telegram 账号，再更换 API 配置"))
 			return
 		}

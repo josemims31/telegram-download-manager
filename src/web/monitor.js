@@ -17,13 +17,14 @@
 
     async function load() {
         const id = ++loading;
+        const owner = accountKey;
         panel.hidden = !available();
         if (panel.hidden) {
             list.replaceChildren();
             return;
         }
         try {
-            const rules = await request('/manage/monitors');
+            const rules = await request(accountURL('/manage/monitors', owner));
             if (id !== loading || !available()) return;
             list.replaceChildren(...rules.map(rule => row(rule)));
             add.disabled = false;
@@ -34,6 +35,7 @@
     }
 
     function row(rule, draft = false) {
+        const owner = accountKey;
         const box = element('div', undefined, 'destination-row monitor-row');
         box.classList.toggle('monitor-draft', draft);
         box.dataset.key = rule.Key;
@@ -70,7 +72,7 @@
             }
             remove.disabled = true;
             try {
-                await request('/manage/monitors', { Key: rule.Key }, 'DELETE');
+                await request(accountURL('/manage/monitors', owner), { Key: rule.Key }, 'DELETE');
                 await load();
             } catch (err) {
                 notice(err.message, true);
@@ -127,7 +129,7 @@
         submit(editor, async data => {
             const selected = data.getAll('target');
             const media = data.getAll('media-type');
-            await request('/manage/monitors', {
+            await request(accountURL('/manage/monitors', owner), {
                 Key: rule.Key, Targets: selected, DeleteAfter: data.has('delete-after'), MediaTypes: media,
             }, 'PUT');
             await load();
@@ -137,10 +139,11 @@
     }
 
     add.addEventListener('click', async () => {
+        const owner = accountKey;
         add.disabled = true;
         try {
-            const items = await request('/manage/dialogs?picker=monitor');
-            if (!available()) return;
+            const items = await request(accountURL('/manage/dialogs?picker=monitor', owner));
+            if (!available() || owner !== accountKey) return;
             const picked = new Set(Array.from(list.querySelectorAll('.monitor-row'), el => el.dataset.key));
             const search = $('monitor-search');
             const options = $('monitor-options');

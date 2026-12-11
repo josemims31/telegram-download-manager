@@ -69,6 +69,12 @@ func isDownloadDisconnect(err error) bool {
 }
 
 func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLocationClass, size int64, threads int, out io.Writer, now func() time.Time, slowAfter time.Duration) error {
+	return streamFileParts(ctx, size, threads, 1, out, now, slowAfter, func(op context.Context, offset int64) ([]byte, error) {
+		return fetchDownloadPart(op, api, loc, size, offset)
+	})
+}
+
+func streamFileParts(ctx context.Context, size int64, threads, initialThreads int, out io.Writer, now func() time.Time, slowAfter time.Duration, fetch func(context.Context, int64) ([]byte, error)) error {
 	if size <= 0 {
 		return nil
 	}
@@ -100,7 +106,7 @@ func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLo
 	window := int64(2 * threads)
 	parts := make([]part, window)
 	total := (size-1)/downloadPartSize + 1
-	ramp := downloadRamp{threads: 1, limit: threads, started: now()}
+	ramp := downloadRamp{threads: initialThreads, limit: threads, started: now()}
 	check := time.NewTicker(min(slowAfter/4, 250*time.Millisecond))
 	defer check.Stop()
 	var nextRequest, nextWrite int64
@@ -124,7 +130,7 @@ func streamDownloadParts(ctx context.Context, api *tg.Client, loc tg.InputFileLo
 		inFlight++
 		requests.Go(func() {
 			defer stop()
-			data, err := fetchDownloadPart(op, api, loc, size, index*downloadPartSize)
+			data, err := fetch(op, index*downloadPartSize)
 			select {
 			case results <- result{index: index, data: data, err: err, took: time.Since(began), retry: retry}:
 			case <-ctx.Done():

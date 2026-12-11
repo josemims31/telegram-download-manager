@@ -25,6 +25,7 @@ type worker struct {
 	cfg         Config
 	queue       *queue
 	source      telegramSource
+	accounts    *telegramAccounts
 	targets     map[string]Destination
 	stage       Destination
 	wake        chan struct{}
@@ -75,7 +76,39 @@ func (w *worker) add(ctx context.Context, t Task) error {
 }
 
 func (w *worker) addMany(ctx context.Context, tasks []Task) error {
-	owner := w.source.state().ID
+	return w.addFor(ctx, w.source.state().ID, tasks, nil)
+}
+
+func (w *worker) sourceForOwner(owner int64) telegramSource {
+	if w.accounts != nil {
+		if a := w.accounts.byOwner(owner); a != nil {
+			return a
+		}
+		return nil
+	}
+	if w.source.state().ID == owner {
+		return w.source
+	}
+	return nil
+}
+
+func (w *worker) readyOwners() []int64 {
+	if w.accounts == nil {
+		if state := w.source.state(); state.Step == "ready" {
+			return []int64{state.ID}
+		}
+		return nil
+	}
+	var ids []int64
+	for _, state := range w.accounts.views() {
+		if state.Step == "ready" && state.ID != 0 {
+			ids = append(ids, state.ID)
+		}
+	}
+	return ids
+}
+
+func (w *worker) addFor(ctx context.Context, owner int64, tasks []Task, preferences *linkPreferences) error {
 	if owner == 0 {
 		return errLogin
 	}
@@ -90,6 +123,11 @@ func (w *worker) addMany(ctx context.Context, tasks []Task) error {
 			return err
 		}
 		if err := saveTask(ctx, tx, t); err != nil {
+			return err
+		}
+	}
+	if preferences != nil {
+		if err := saveLinkPreferences(ctx, tx, *preferences); err != nil {
 			return err
 		}
 	}
@@ -152,10 +190,10 @@ func (w *worker) manipulate(ctx context.Context, id, op string) error {
 	return nil
 }
 
-func (w *worker) claim(ctx context.Context, owner int64, kind string) (Task, context.Context, *activeTask, error) {
+func (w *worker) claim(ctx context.Context, owners []int64, kind string) (Task, context.Context, *activeTask, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	t, err := w.queue.next(ctx, owner, kind)
+	t, err := w.queue.next(ctx, owners, kind)
 	if err != nil {
 		return t, nil, nil, err
 	}
@@ -186,8 +224,8 @@ func (w *worker) runQueue(ctx context.Context, kind string, limit int, wake <-ch
 	done := make(chan struct{}, limit)
 	running := 0
 	for ctx.Err() == nil {
-		if state := w.source.state(); running < limit && state.Step == "ready" {
-			t, op, active, err := w.claim(ctx, state.ID, kind)
+		if owners := w.readyOwners(); running < limit && len(owners) != 0 {
+			t, op, active, err := w.claim(ctx, owners, kind)
 			if err == nil {
 				running++
 				jobs.Go(func() {
@@ -231,8 +269,8 @@ func (w *worker) maintain(ctx context.Context) {
 			w.cleanTemps(ctx)
 			swept = time.Now()
 		}
-		if state := w.source.state(); state.Step == "ready" {
-			w.cleanSourceMessage(ctx, state.ID)
+		for _, owner := range w.readyOwners() {
+			w.cleanSourceMessage(ctx, owner)
 		}
 		select {
 		case <-ctx.Done():
@@ -288,8 +326,12 @@ func (w *worker) finish(parent context.Context, t, checkpoint Task, page []Disco
 }
 
 func (w *worker) scanHistory(ctx context.Context, t *Task) ([]Discovered, error) {
+	source := w.sourceForOwner(t.Owner)
+	if source == nil {
+		return nil, errLogin
+	}
 	if t.Peer.Kind == "" {
-		p, err := w.source.resolve(ctx, t.Input)
+		p, err := source.resolve(ctx, t.Input)
 		if err != nil {
 			return nil, err
 		}
@@ -303,7 +345,7 @@ func (w *worker) scanHistory(ctx context.Context, t *Task) ([]Discovered, error)
 		t.State = "done"
 		return nil, nil
 	}
-	page, err := w.source.history(ctx, *t, pageSize)
+	page, err := source.history(ctx, *t, pageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -582,14 +624,24 @@ func (w *worker) transfer(ctx context.Context, t *Task, active *activeTask) erro
 }
 
 func (w *worker) fetchMedia(ctx context.Context, t *Task, active *activeTask, pipes []*targetWrite) (int64, string, error) {
+	source := w.sourceForOwner(t.Owner)
+	if source == nil {
+		return 0, "", errLogin
+	}
 	if t.Peer.Kind == "" {
-		p, err := w.source.resolve(ctx, t.Input)
+		p, err := source.resolve(ctx, t.Input)
 		if err != nil {
 			return 0, "", err
 		}
 		t.Peer = p
 	}
-	data, err := w.source.media(ctx, t.Owner, t.Peer, t.Post)
+	var data Media
+	var err error
+	if len(t.Accounts) > 1 {
+		data, err = w.sharedMedia(ctx, *t)
+	} else {
+		data, err = source.media(ctx, t.Owner, t.Peer, t.Post)
+	}
 	if err != nil {
 		return 0, "", err
 	}

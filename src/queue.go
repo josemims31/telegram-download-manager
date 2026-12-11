@@ -30,6 +30,7 @@ type Task struct {
 	Created, Ready                                                    int64
 	Size                                                              int64
 	Owner                                                             int64
+	Accounts                                                          []int64 `json:",omitempty"`
 	Targets                                                           []string
 	Locations                                                         map[string]string
 	Completed                                                         map[string]string
@@ -80,6 +81,7 @@ func openQueue(state string) (*queue, error) {
 		CREATE INDEX IF NOT EXISTS task_staged_file ON tasks(json_extract(payload,'$.Staged.Name'))
 			WHERE json_extract(payload,'$.Staged.Name') IS NOT NULL;
 		CREATE TABLE IF NOT EXISTS history_seen(scope TEXT NOT NULL, post INTEGER NOT NULL, task_id TEXT NOT NULL, PRIMARY KEY(scope,post));
+		CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 		CREATE TABLE IF NOT EXISTS history_positions(scope TEXT PRIMARY KEY, oldest INTEGER NOT NULL, newest INTEGER NOT NULL);
 		CREATE TABLE IF NOT EXISTS temporary(target TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(target,name));
 		CREATE TABLE IF NOT EXISTS channel_monitors (
@@ -132,9 +134,13 @@ func (q *queue) get(ctx context.Context, id string) (Task, error) {
 	return readTask(q.db.QueryRowContext(ctx, "SELECT payload FROM tasks WHERE id=?", id))
 }
 
-func (q *queue) next(ctx context.Context, owner int64, kind string) (Task, error) {
+func (q *queue) next(ctx context.Context, owners []int64, kind string) (Task, error) {
+	allowed, _ := json.Marshal(owners)
 	return readTask(q.db.QueryRowContext(ctx, `SELECT payload FROM tasks WHERE state='waiting' AND ready<=?
-		AND json_extract(payload,'$.Owner')=? AND kind=? ORDER BY created, id LIMIT 1`, time.Now().Unix(), owner, kind))
+		AND json_extract(payload,'$.Owner') IN (SELECT value FROM json_each(?)) AND kind=?
+		AND NOT EXISTS (SELECT 1 FROM json_each(tasks.payload,'$.Accounts')
+			WHERE value NOT IN (SELECT value FROM json_each(?)))
+		ORDER BY created, id LIMIT 1`, time.Now().Unix(), string(allowed), kind, string(allowed)))
 }
 
 func (q *queue) snapshot(ctx context.Context) ([]Task, error) {

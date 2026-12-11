@@ -907,47 +907,79 @@ func getAttachmentMessage(ctx context.Context, c *gotd.Client, owner int64, p Pe
 	return nil, errNoMedia
 }
 
-func (a *account) media(ctx context.Context, owner int64, p Peer, id int) (Media, error) {
+type preparedTelegramMedia struct {
+	Media
+	account  *account
+	client   *gotd.Client
+	owner    int64
+	dc       int
+	location tg.InputFileLocationClass
+	slots    chan struct{}
+}
+
+func (a *account) prepareMedia(ctx context.Context, owner int64, p Peer, id int) (preparedTelegramMedia, error) {
 	c, done, err := a.acquire(ctx)
 	if err != nil {
-		return Media{}, err
+		return preparedTelegramMedia{}, err
 	}
 	defer done()
 	state := a.state()
 	if state.Step != "ready" || state.ID != owner {
-		return Media{}, errLogin
+		return preparedTelegramMedia{}, errLogin
 	}
 	msg, err := getAttachmentMessage(ctx, c, state.ID, p, id)
 	if err != nil {
-		return Media{}, err
+		return preparedTelegramMedia{}, err
 	}
 	data, loc, dc := describeMedia(msg)
 	if loc == nil {
-		return Media{}, errNoMedia
+		return preparedTelegramMedia{}, errNoMedia
 	}
 	slots, err := a.transferSlots(ctx, c, dc, data.Size)
 	if err != nil {
+		return preparedTelegramMedia{}, err
+	}
+	return preparedTelegramMedia{Media: data, account: a, client: c, owner: owner, dc: dc, location: loc, slots: slots}, nil
+}
+
+func (p preparedTelegramMedia) reserve(ctx context.Context) (func(), error) {
+	select {
+	case p.slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	release := func() { <-p.slots }
+	if current := p.account.state(); current.Step != "ready" || current.ID != p.owner {
+		release()
+		return nil, errLogin
+	}
+	if until := p.account.flood.Load(); until > time.Now().Unix() {
+		release()
+		return nil, floodError{until}
+	}
+	return release, nil
+}
+
+func (p preparedTelegramMedia) stream(ctx context.Context, w io.Writer) error {
+	release, err := p.reserve(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if p.dc <= 0 {
+		_, err := p.client.Download(p.location).Stream(ctx, w)
+		return err
+	}
+	client := mediaDownloadClient{Client: p.client, account: p.account, lifetime: ctx, config: p.client.Config()}
+	return streamDownloadDC(ctx, client, gotd.MiddlewareFunc(p.account.guard), p.dc, p.location, p.Size, w)
+}
+
+func (a *account) media(ctx context.Context, owner int64, p Peer, id int) (Media, error) {
+	prepared, err := a.prepareMedia(ctx, owner, p, id)
+	if err != nil {
 		return Media{}, err
 	}
-	data.Stream = func(ctx context.Context, w io.Writer) error {
-		select {
-		case slots <- struct{}{}:
-			defer func() { <-slots }()
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		if current := a.state(); current.Step != "ready" || current.ID != state.ID {
-			return errLogin
-		}
-		if until := a.flood.Load(); until > time.Now().Unix() {
-			return floodError{until}
-		}
-		if dc <= 0 {
-			_, err := c.Download(loc).Stream(ctx, w)
-			return err
-		}
-		client := mediaDownloadClient{Client: c, account: a, lifetime: ctx, config: c.Config()}
-		return streamDownloadDC(ctx, client, gotd.MiddlewareFunc(a.guard), dc, loc, data.Size, w)
-	}
+	data := prepared.Media
+	data.Stream = prepared.stream
 	return data, nil
 }

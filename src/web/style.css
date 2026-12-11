@@ -404,6 +404,13 @@ progress {
     align-items: center;
     gap: 8px
 }
+#telegram-account-select {
+    min-width: 0;
+    flex: 1;
+}
+#telegram-add-account {
+    flex-shrink: 0;
+}
 .fields {
     display: grid;
     grid-template-columns: repeat(2,minmax(0,1fr));

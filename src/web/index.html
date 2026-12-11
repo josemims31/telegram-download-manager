@@ -63,6 +63,7 @@
           <form id="new-link" class="panel input-panel">
             <label for="links">Telegram 消息链接</label>
             <textarea id="links" name="links" rows="5" required placeholder="https://t.me/channel/123&#10;每行一条，支持已加入的私有频道"></textarea>
+            <fieldset class="targets"><legend>下载账号</legend><div id="link-accounts"></div></fieldset>
             <fieldset class="targets"><legend>下载目录</legend><div data-destinations></div></fieldset>
             <button class="primary" type="submit">加入下载队列</button>
           </form>
@@ -122,6 +123,11 @@
 
         <section id="page-account" data-page="account" hidden>
           <div class="panel input-panel">
+            <label for="telegram-account-select">管理账号</label>
+            <div class="field-row">
+              <select id="telegram-account-select"></select>
+              <button id="telegram-add-account" type="button">添加账号</button>
+            </div>
             <p id="telegram-account"></p>
             <a href="#settings" id="telegram-setup">设置 Telegram API</a>
             <form id="telegram-login" hidden>

@@ -17,7 +17,7 @@ import (
 
 const reloadExit = 76
 
-var version = "v0.1.38"
+var version = "v0.1.39"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -103,16 +103,21 @@ func serve(parent context.Context, cfg Config, demo bool, sessions *sessionStore
 	}
 	updates := newMonitorUpdates()
 	var source telegramSource
+	var accounts *telegramAccounts
 	if demo {
 		source, err = setupDemo(cfg, q)
 	} else {
-		source, err = newAccount(ctx, cfg, updates)
+		accounts, err = openTelegramAccounts(ctx, cfg)
+		if err == nil {
+			source = accounts.get(primaryAccount)
+		}
 	}
 	if err != nil {
 		log.Print(err)
 		return 1
 	}
 	w := newWorker(cfg, q, source)
+	w.accounts = accounts
 	dashboard := newDashboard(cfg, w, demo)
 	dashboard.sessionStore = sessions
 	listener, err := net.Listen("tcp", cfg.Listen)
@@ -127,12 +132,18 @@ func serve(parent context.Context, cfg Config, demo bool, sessions *sessionStore
 	workerDone := make(chan struct{})
 	monitorDone := make(chan struct{})
 	go func() { defer close(workerDone); w.loop(ctx) }()
-	go func() {
-		defer close(monitorDone)
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
-		w.monitorLoop(ctx, updates, ticker.C)
-	}()
+	if accounts != nil {
+		for _, source := range accounts.items {
+			accounts.startMonitor(w, source)
+		}
+	} else {
+		go func() {
+			defer close(monitorDone)
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			w.monitorLoop(ctx, updates, ticker.C)
+		}()
+	}
 	go func() { done <- server.Serve(listener) }()
 	log.Printf("Telegram 下载管理器 %s 监听 %s", version, listener.Addr())
 	exit := 0
@@ -150,6 +161,15 @@ func serve(parent context.Context, cfg Config, demo bool, sessions *sessionStore
 	shutdown, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	_ = server.Shutdown(shutdown)
+	if accounts != nil {
+		go func() {
+			// Account creation is rejected after the service context is canceled.
+			accounts.mu.Lock()
+			accounts.mu.Unlock()
+			accounts.rules.Wait()
+			close(monitorDone)
+		}()
+	}
 	select {
 	case <-workerDone:
 	case <-shutdown.Done():
