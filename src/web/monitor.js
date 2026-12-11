@@ -59,7 +59,7 @@
         }
         if (!enabled) description.push(t('不自动下载'));
         if (enabled && rule.DeleteAfter) description.push(t('下载后删除原消息'));
-        details.append(element('span', description.filter(Boolean).join('·')));
+        details.append(element('span', description.filter(Boolean).join(' · ')));
         const actions = element('div', undefined, 'destination-actions');
         const editor = element('form', undefined, 'destination-editor');
         editor.id = 'monitor-editor-' + encodeURIComponent(owner) + '-' + encodeURIComponent(rule.Key);
