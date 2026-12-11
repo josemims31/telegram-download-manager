@@ -264,3 +264,190 @@ func TestConcurrentTasksShareOrdinaryPool(t *testing.T) {
 		t.Fatalf("opened %d ordinary pools", opens.Load())
 	}
 }
+
+func TestSharedDownloadUsesTwoRoutesPerAccount(t *testing.T) {
+	const accounts = 3
+	const size = 20*downloadPartSize + 7
+	want := make([]byte, size)
+	for i := range want {
+		want[i] = byte(i / downloadPartSize)
+	}
+	var started, simultaneous atomic.Int32
+	var reached sync.Once
+	warm, full := make(chan struct{}), make(chan struct{})
+	readers := make([]accountFileReader, 0, accounts)
+	var connections []*routeConnection
+	for i := range accounts {
+		location := &tg.InputDocumentFileLocation{ID: 1, FileReference: []byte{byte(i)}}
+		newInvoker := func() gotd.InvokeFunc {
+			var inFlight atomic.Int32
+			return func(ctx context.Context, in bin.Encoder, out bin.Decoder) error {
+				if inFlight.Add(1) != 1 {
+					t.Error("a connection received two simultaneous part requests")
+				}
+				defer inFlight.Add(-1)
+				req := in.(*tg.UploadGetFileRequest)
+				if req.Location != location {
+					t.Error("a connection used another account's file reference")
+				}
+				call := started.Add(1)
+				if call <= accounts {
+					if call == 1 {
+						time.AfterFunc(1100*time.Millisecond, func() { close(warm) })
+					}
+					select {
+					case <-warm:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				} else {
+					if simultaneous.Add(1) == 2*accounts {
+						reached.Do(func() { close(full) })
+					}
+					defer simultaneous.Add(-1)
+					select {
+					case <-full:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				out.(*tg.UploadFileBox).File = &tg.UploadFile{Bytes: want[req.Offset:min(size, req.Offset+downloadPartSize)]}
+				return nil
+			}
+		}
+		media := &routeConnection{InvokeFunc: newInvoker(), closed: make(chan struct{})}
+		connections = append(connections, media)
+		client := downloadRouteFixture{media: func(_ context.Context, dc int, connections int64) (gotd.CloseInvoker, error) {
+			if dc != 5 || connections != 1 {
+				t.Errorf("dedicated route opened for DC %d with %d connections", dc, connections)
+			}
+			return media, nil
+		}}
+		readers = append(readers, accountFileReader{api: tg.NewClient(newInvoker()), loc: location,
+			media: &accountMediaConnection{client, routeTestGuard, 5}})
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	if err := streamAccountParts(ctx, size, readers, &out); err != nil || !bytes.Equal(out.Bytes(), want) {
+		t.Fatalf("six connections did not assemble the file: %d bytes, %v", out.Len(), err)
+	}
+	for _, media := range connections {
+		select {
+		case <-media.closed:
+		default:
+			t.Fatal("a dedicated connection remained open after the transfer")
+		}
+	}
+}
+
+func TestSharedDownloadFinishesOnOrdinaryConnectionsWhenMediaFails(t *testing.T) {
+	const size = 20*downloadPartSize + 7
+	want := make([]byte, size)
+	for i := range want {
+		want[i] = byte(i / downloadPartSize)
+	}
+	var ordinary [2]atomic.Int32
+	var dropped atomic.Int32
+	media := &routeConnection{
+		closed: make(chan struct{}),
+		InvokeFunc: func(context.Context, bin.Encoder, bin.Decoder) error {
+			dropped.Add(1)
+			return io.ErrUnexpectedEOF
+		},
+	}
+	opening := make(chan struct{})
+	stopped := make(chan struct{})
+	clients := []downloadRouteFixture{
+		{media: func(context.Context, int, int64) (gotd.CloseInvoker, error) { return media, nil }},
+		{media: func(ctx context.Context, _ int, _ int64) (gotd.CloseInvoker, error) {
+			close(opening)
+			defer close(stopped)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}},
+	}
+	readers := make([]accountFileReader, 0, len(clients))
+	for i, client := range clients {
+		api := tg.NewClient(gotd.InvokeFunc(func(ctx context.Context, in bin.Encoder, out bin.Decoder) error {
+			select {
+			case <-opening:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			ordinary[i].Add(1)
+			offset := in.(*tg.UploadGetFileRequest).Offset
+			out.(*tg.UploadFileBox).File = &tg.UploadFile{Bytes: want[offset:min(size, offset+downloadPartSize)]}
+			return nil
+		}))
+		readers = append(readers, accountFileReader{api: api, loc: &tg.InputDocumentFileLocation{ID: 1},
+			media: &accountMediaConnection{client, routeTestGuard, 5}})
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	if err := streamAccountParts(ctx, size, readers, &out); err != nil || !bytes.Equal(out.Bytes(), want) {
+		t.Fatalf("ordinary routes did not assemble the complete file: %d bytes, %v", out.Len(), err)
+	}
+	if dropped.Load() != 2 || ordinary[0].Load() == 0 || ordinary[1].Load() == 0 {
+		t.Fatalf("expected both ordinary routes and retirement after two media disconnects: %d, %d, %d",
+			ordinary[0].Load(), ordinary[1].Load(), dropped.Load())
+	}
+	select {
+	case <-media.closed:
+	default:
+		t.Fatal("the disconnected media connection remained open")
+	}
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("the stalled media setup remained open")
+	}
+}
+
+func TestSharedDownloadPreservesTelegramWaitFromMediaRoute(t *testing.T) {
+	for _, phase := range []string{"connect", "get part"} {
+		t.Run(phase, func(t *testing.T) {
+			const size = 6 * downloadPartSize
+			want := tgerr.New(420, "FLOOD_PREMIUM_WAIT_19")
+			ready := make(chan struct{})
+			media := &routeConnection{
+				closed: make(chan struct{}),
+				InvokeFunc: func(context.Context, bin.Encoder, bin.Decoder) error {
+					return want
+				},
+			}
+			client := downloadRouteFixture{media: func(context.Context, int, int64) (gotd.CloseInvoker, error) {
+				close(ready)
+				if phase == "connect" {
+					return nil, want
+				}
+				return media, nil
+			}}
+			ordinary := tg.NewClient(gotd.InvokeFunc(func(ctx context.Context, _ bin.Encoder, out bin.Decoder) error {
+				select {
+				case <-ready:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				select {
+				case <-time.After(10 * time.Millisecond):
+					out.(*tg.UploadFileBox).File = &tg.UploadFile{Bytes: make([]byte, downloadPartSize)}
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}))
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			err := streamAccountParts(ctx, size, []accountFileReader{
+				{api: ordinary, loc: &tg.InputDocumentFileLocation{ID: 1}},
+				{api: ordinary, loc: &tg.InputDocumentFileLocation{ID: 1}, optional: true,
+					media: &accountMediaConnection{client, routeTestGuard, 5}},
+			}, io.Discard)
+			if !errors.Is(err, want) {
+				t.Fatalf("shared download should wait after explicit Telegram error: got %v, want %v", err, want)
+			}
+		})
+	}
+}

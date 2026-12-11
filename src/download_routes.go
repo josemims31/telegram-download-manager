@@ -68,9 +68,26 @@ type downloadDCClient interface {
 }
 
 type downloadRoute struct {
-	invoker     tg.Invoker
+	invoker tg.Invoker
+	media   *mediaRoute
+}
+
+type mediaRoute struct {
 	retired     chan struct{}
 	disconnects int
+}
+
+// A route is borrowed by at most one part request at a time.
+func (r *mediaRoute) retireOnDisconnect(ctx context.Context, err error) bool {
+	if r == nil || ctx.Err() != nil || !isDownloadDisconnect(err) || isDownloadProtocolError(err) {
+		return false
+	}
+	r.disconnects++
+	if r.disconnects < 2 {
+		return false
+	}
+	close(r.retired)
+	return true
 }
 
 type downloadRoutes struct {
@@ -90,15 +107,16 @@ func (r downloadRoutes) Invoke(ctx context.Context, input bin.Encoder, output bi
 		return err
 	}
 	err := route.invoker.Invoke(ctx, input, output)
-	if route.retired != nil && ctx.Err() == nil && isDownloadDisconnect(err) && !isDownloadProtocolError(err) {
-		route.disconnects++
-		if route.disconnects >= 2 {
-			close(route.retired)
-			return err
-		}
+	if !route.media.retireOnDisconnect(ctx, err) {
+		r.slots <- route
 	}
-	r.slots <- route
 	return err
+}
+
+func hasDownloadMedia(client downloadDCClient, dc int) bool {
+	return slices.ContainsFunc(client.Config().DCOptions, func(option tg.DCOption) bool {
+		return option.ID == dc && option.MediaOnly && !option.CDN
+	})
 }
 
 func connectDownloadMedia(ctx context.Context, client downloadDCClient, dc int) (gotd.CloseInvoker, bool, error) {
@@ -108,21 +126,25 @@ func connectDownloadMedia(ctx context.Context, client downloadDCClient, dc int) 
 	return session, errors.Is(connect.Err(), context.DeadlineExceeded), err
 }
 
+func unavailableMediaConnection(err error, timedOut bool) bool {
+	var protocol *codec.ProtocolErr
+	wrongDC := errors.As(err, &protocol) && protocol.Code == codec.CodeWrongDC
+	return wrongDC || !isDownloadProtocolError(err) && (timedOut || isDownloadDisconnect(err))
+}
+
 func (r downloadRoutes) startMedia(client downloadDCClient, guard gotd.MiddlewareFunc, dc int, stop context.CancelCauseFunc) {
 	session, timedOut, err := connectDownloadMedia(r.ctx, client, dc)
 	if err != nil {
 		// Keep using the main connection while the media path starts up.
 		// Only an unavailable connection can be dropped. Preserve Telegram
 		// errors, including waits, even if the ordinary path is working.
-		var protocol *codec.ProtocolErr
-		wrongDC := errors.As(err, &protocol) && protocol.Code == codec.CodeWrongDC
-		if r.ctx.Err() == nil && !wrongDC && (isDownloadProtocolError(err) || !timedOut && !isDownloadDisconnect(err)) {
+		if r.ctx.Err() == nil && !unavailableMediaConnection(err, timedOut) {
 			stop(err)
 		}
 		return
 	}
 	defer session.Close()
-	route := &downloadRoute{invoker: guard.Handle(session), retired: make(chan struct{})}
+	route := &downloadRoute{invoker: guard.Handle(session), media: &mediaRoute{retired: make(chan struct{})}}
 	select {
 	case r.slots <- route:
 	case <-r.ctx.Done():
@@ -130,14 +152,12 @@ func (r downloadRoutes) startMedia(client downloadDCClient, guard gotd.Middlewar
 	}
 	select {
 	case <-r.ctx.Done():
-	case <-route.retired:
+	case <-route.media.retired:
 	}
 }
 
 func streamDownloadDC(ctx context.Context, client downloadDCClient, guard gotd.MiddlewareFunc, dc int, loc tg.InputFileLocationClass, size int64, w io.Writer) error {
-	hasMedia := slices.ContainsFunc(client.Config().DCOptions, func(option tg.DCOption) bool {
-		return option.ID == dc && option.MediaOnly && !option.CDN
-	})
+	hasMedia := hasDownloadMedia(client, dc)
 	ordinary, err := client.ordinary(ctx, dc)
 	if err != nil {
 		// A remote ordinary pool may be unavailable while its dedicated

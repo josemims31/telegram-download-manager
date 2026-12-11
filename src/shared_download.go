@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sync"
 	"time"
 
 	gotd "github.com/gotd/td/telegram"
@@ -102,6 +103,21 @@ type accountFileReader struct {
 	api      *tg.Client
 	loc      tg.InputFileLocationClass
 	optional bool
+	media    *accountMediaConnection
+}
+
+type accountMediaConnection struct {
+	client downloadDCClient
+	guard  gotd.MiddlewareFunc
+	dc     int
+}
+
+type accountPartRoute struct {
+	api     *tg.Client
+	loc     tg.InputFileLocationClass
+	account context.Context
+	disable context.CancelFunc
+	media   *mediaRoute
 }
 
 func streamSharedMedia(ctx context.Context, files []preparedTelegramMedia, monitorOwner int64, out io.Writer) error {
@@ -124,7 +140,7 @@ func streamSharedMedia(ctx context.Context, files []preparedTelegramMedia, monit
 		}
 		defer release()
 		if file.dc <= 0 {
-			readers = append(readers, accountFileReader{file.client.API(), file.location, optional})
+			readers = append(readers, accountFileReader{api: file.client.API(), loc: file.location, optional: optional})
 			continue
 		}
 		client := mediaDownloadClient{Client: file.client, account: file.account, lifetime: ctx, config: file.client.Config()}
@@ -135,33 +151,94 @@ func streamSharedMedia(ctx context.Context, files []preparedTelegramMedia, monit
 			}
 			return err
 		}
-		api := tg.NewClient(gotd.MiddlewareFunc(file.account.guard).Handle(conn))
-		readers = append(readers, accountFileReader{api, file.location, optional})
+		guard := gotd.MiddlewareFunc(file.account.guard)
+		reader := accountFileReader{api: tg.NewClient(guard.Handle(conn)), loc: file.location, optional: optional}
+		if hasDownloadMedia(client, file.dc) {
+			reader.media = &accountMediaConnection{client, guard, file.dc}
+		}
+		readers = append(readers, reader)
 	}
 	return streamAccountParts(ctx, size, readers, out)
 }
 
 func streamAccountParts(ctx context.Context, size int64, readers []accountFileReader, out io.Writer) error {
-	available := make(chan accountFileReader, len(readers))
+	parallel := len(readers)
 	for _, reader := range readers {
-		available <- reader
+		if reader.media != nil {
+			parallel++
+		}
 	}
-	// Keep one request in flight per account. Reuse the existing ordered
-	// writer and recovery logic so the destination sees a single file.
-	return streamFileParts(ctx, size, len(readers), len(readers), out, time.Now, slowDownloadPartAfter,
+	transfer, stop := context.WithCancelCause(ctx)
+	var sessions sync.WaitGroup
+	defer func() {
+		stop(nil)
+		sessions.Wait()
+	}()
+	available := make(chan accountPartRoute, parallel)
+	for _, reader := range readers {
+		route := accountPartRoute{api: reader.api, loc: reader.loc, account: transfer}
+		if reader.optional {
+			// Both connections use the same account and file reference.
+			route.account, route.disable = context.WithCancel(transfer)
+			defer route.disable()
+		}
+		available <- route
+		if reader.media != nil {
+			sessions.Go(func() { reader.media.serve(route, available, stop) })
+		}
+	}
+	// Start at one request per ordinary connection and let ready media
+	// connections join the same ordered part queue, with one request per route.
+	err := streamFileParts(transfer, size, parallel, len(readers), out, time.Now, slowDownloadPartAfter,
 		func(ctx context.Context, offset int64) ([]byte, error) {
 			for {
 				select {
-				case reader := <-available:
-					data, err := fetchDownloadPart(ctx, reader.api, reader.loc, size, offset)
-					if reader.optional && unavailableMonitorHelper(err) {
+				case route := <-available:
+					if route.account.Err() != nil {
 						continue
 					}
-					available <- reader
+					data, err := fetchDownloadPart(ctx, route.api, route.loc, size, offset)
+					if route.disable != nil && unavailableMonitorHelper(err) {
+						route.disable()
+						continue
+					}
+					if !route.media.retireOnDisconnect(ctx, err) {
+						available <- route
+					}
 					return data, err
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				}
 			}
 		})
+	if cause := context.Cause(transfer); cause != nil {
+		return cause
+	}
+	return err
+}
+
+func (m accountMediaConnection) serve(route accountPartRoute, available chan<- accountPartRoute, stop context.CancelCauseFunc) {
+	session, timedOut, err := connectDownloadMedia(route.account, m.client, m.dc)
+	if err != nil {
+		if !unavailableMediaConnection(err, timedOut) && route.account.Err() == nil {
+			if route.disable != nil && unavailableMonitorHelper(err) {
+				route.disable()
+			} else {
+				stop(err)
+			}
+		}
+		return
+	}
+	defer session.Close()
+	route.api = tg.NewClient(m.guard.Handle(session))
+	route.media = &mediaRoute{retired: make(chan struct{})}
+	select {
+	case available <- route:
+	case <-route.account.Done():
+		return
+	}
+	select {
+	case <-route.account.Done():
+	case <-route.media.retired:
+	}
 }

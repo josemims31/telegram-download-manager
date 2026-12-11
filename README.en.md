@@ -19,7 +19,7 @@ Completed downloads are kept indefinitely. Deleting a source message in Telegram
 
 ### Telegram access
 
-Sign in with your own API ID and hash. The service uses Telegram's documented MTProto user API to read history and download attachments. By default, up to five files download at once. Downloads share one regular connection per data center, and each file can use one additional dedicated media connection. Downloads continue over the regular connection when the media endpoint is unavailable. Telegram also controls how many files can download concurrently from each data center. The service waits when Telegram returns `FLOOD_WAIT` and skips content that Telegram marks as protected, view-once, or self-destructing. Telegram's terms apply to account activity.
+Sign in with your own API ID and hash. The service uses Telegram's documented MTProto user API to read history and download attachments. By default, up to five files download at once. Each account shares one regular connection per data center across its downloads and can use one additional dedicated media connection for each file. Link downloads and automatic downloads support collaboration with up to two connections per participating account. Downloads continue over regular connections when dedicated media endpoints are unavailable. Telegram also controls how many files can download concurrently from each data center. The service waits when Telegram returns `FLOOD_WAIT` and skips content that Telegram marks as protected, view-once, or self-destructing. Telegram's terms apply to account activity.
 
 - [Get a Telegram API ID](https://core.telegram.org/api/obtaining_api_id)
 - [Telegram API terms](https://core.telegram.org/api/terms)

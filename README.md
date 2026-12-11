@@ -19,7 +19,7 @@
 
 ### Telegram 接口
 
-使用自己的 API ID 和 API Hash，通过 Telegram 公开的 MTProto 用户接口登录、读历史和下载。默认最多同时下载 5 个文件。同一数据中心的任务共用一条普通连接，每个文件最多另用一条专用媒体连接。专用连接不可用时，通过普通连接继续下载。Telegram 也会限制同一数据中心的文件并发。收到 `FLOOD_WAIT` 会记录等待时间，过期后再继续。跳过 Telegram 标记为禁止转发、阅后即焚或自毁的内容。不加入频道、不标记已读、不下载外部链接，也不绕过访问限制。Telegram 仍会根据其规则判断账号使用行为。
+使用自己的 API ID 和 API Hash，通过 Telegram 公开的 MTProto 用户接口登录、读历史和下载。默认最多同时下载 5 个文件。每个账号在同一数据中心的任务共用一条普通连接，并可为单个文件另用一条媒体专用连接。链接下载和自动下载都支持多账号协作，每个参与账号最多使用两条连接。专用连接不可用时，通过普通连接继续下载。Telegram 也会限制同一数据中心的文件并发。收到 `FLOOD_WAIT` 会记录等待时间，过期后再继续。跳过 Telegram 标记为禁止转发、阅后即焚或自毁的内容。不加入频道、不标记已读、不下载外部链接，也不绕过访问限制。Telegram 仍会根据其规则判断账号使用行为。
 
 - [获取 Telegram API ID](https://core.telegram.org/api/obtaining_api_id)
 - [Telegram API 使用条款](https://core.telegram.org/api/terms)
