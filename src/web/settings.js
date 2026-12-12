@@ -4,6 +4,7 @@
     const cancel = $('cancel-settings');
     let settings;
     let baseline;
+    let resumeAfterLogin = false;
 
     function createField(labelText, name, value, type = 'text') {
         const label = element('label', t(labelText));
@@ -139,12 +140,36 @@
     function settingsNotice(message, error = false, problem) {
         const node = $('settings-notice');
         renderNotice(node, message, error, problem);
+        if (problem?.commands?.length) {
+            const command = node.querySelector('pre');
+            const copy = button(t('复制命令'), async () => {
+                try {
+                    await navigator.clipboard.writeText(command.textContent);
+                    copy.textContent = t('已复制');
+                } catch {
+                    const selection = window.getSelection();
+                    selection.selectAllChildren(command);
+                    copy.textContent = t(document.execCommand('copy') ? '已复制' : '请手动复制选中的命令');
+                }
+            });
+            const actions = element('div', undefined, 'settings-buttons');
+            actions.append(copy, button(t('重新检测并保存'), () => form.requestSubmit()));
+            node.append(actions);
+        }
         if (!node.closest('[hidden]')) node.scrollIntoView({ block: 'nearest' });
     }
 
     async function loadSettings() {
         try {
-            renderSettings(await request('/manage/settings'));
+            const saved = await request('/manage/settings');
+            if (resumeAfterLogin) {
+                resumeAfterLogin = false;
+                if (JSON.stringify(saved) === JSON.stringify(settings)) {
+                    settingsNotice(t('已恢复未保存的设置，请重新检测并保存。'));
+                    return true;
+                }
+            }
+            renderSettings(saved);
             return true;
         } catch (err) {
             settingsNotice(err.message, true, err.problem);
@@ -153,7 +178,13 @@
     }
 
     async function save(params) {
-        const result = await request('/manage/settings', params, 'PUT');
+        let result;
+        try {
+            result = await request('/manage/settings', params, 'PUT');
+        } catch (err) {
+            resumeAfterLogin = !session && !!params.Destinations;
+            throw err;
+        }
         if (!result.reloading) {
             if (await loadSettings()) settingsNotice(t('设置已保存'));
             return;

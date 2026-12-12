@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -39,7 +40,7 @@ func TestNewLocalDestinationProbesAndCleans(t *testing.T) {
 			t.Fatal(err)
 		}
 		response := save()
-		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "setfacl") {
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "chmod u+rwx") {
 			t.Fatalf("expected permission guidance: %d %s", response.Code, response.Body.String())
 		}
 		if _, err := os.Stat(filepath.Join(cfg.StateDir, "web-settings.json")); !errors.Is(err, os.ErrNotExist) {
@@ -101,52 +102,63 @@ func TestLocalStorageRootRejectsSymlinkComponents(t *testing.T) {
 	}
 }
 
-func TestReadOnlyLocalDestinationSuggestsServiceOverride(t *testing.T) {
-	result := localWriteProblem("/mnt/it's 50%", false, syscall.EROFS)
-	wantError := "/mnt/it's 50%对本软件是只读的"
-	if runtime.GOOS == "linux" {
-		wantError += "，请在ssh执行以下命令授权"
-		if result.Hint != "" || len(result.Commands) != 1 ||
-			!strings.Contains(result.Commands[0], `echo '[Service]' && printf '%s\n' 'ReadWritePaths="-/mnt/it'"'"'s 50%%"'`) ||
-			!strings.HasSuffix(result.Commands[0], ">> /etc/systemd/system/tdm.service.d/override.conf && systemctl daemon-reload && systemctl restart tdm") {
-			t.Fatalf("unexpected systemd guidance: %+v", result)
-		}
-		fixture := os.Getenv("TDM_TEST_READONLY_DIR")
-		if fixture != "" {
-			err := testLocalDestination(&Destination{Type: "local", Path: fixture})
-			if !errors.Is(err, syscall.EROFS) {
-				t.Fatalf("read-only systemd path returned %v", err)
-			}
+func TestMountReadOnlySource(t *testing.T) {
+	mounts := "1 2 8:1 / / ro - ext4 /dev/root rw,relatime\n" +
+		"2 1 8:2 / /mnt/my\\040disk rw - ext4 /dev/disk rw\n" +
+		"3 2 8:3 / /mnt/my\\040disk/backup ro - ext4 /dev/disk ro,relatime\n"
+	if writableMount("/mnt/dir", mounts, true) || !writableMount("/mnt/dir", mounts, false) ||
+		!writableMount("/mnt/my disk/dir", mounts, true) || writableMount("/mnt/my disk2", mounts, true) ||
+		writableMount("/mnt/my disk/backup/photos", mounts, false) || writableMount("/a", "", false) {
+		t.Fatal("did not distinguish host, service and filesystem read-only flags")
+	}
+}
+
+func TestDirectoryAdvice(t *testing.T) {
+	path := "/mnt/it's 50% $test"
+	for _, tc := range []struct {
+		info accessInfo
+		err  error
+	}{
+		{accessInfo{known: true, readOnly: true}, syscall.EROFS},
+		{accessInfo{known: true, nfs: true}, syscall.EACCES},
+		{accessInfo{}, syscall.EACCES},
+		{accessInfo{known: true}, syscall.EPERM},
+	} {
+		if problem := permissionAdvice(path, false, tc.err, tc.info); len(problem.Commands) != 0 {
+			t.Fatalf("unexpected authorization advice: %+v", problem)
 		}
 	}
-	if result.Error != wantError || result.Path != "" {
+	if result := localWriteProblem(path, true, errNetworkMount); len(result.Commands) != 0 {
 		t.Fatal(result)
 	}
-}
-
-func TestLocalPermissionCommandQuotesPath(t *testing.T) {
 	if runtime.GOOS != "linux" {
-		t.Skip("Linux ACL command")
+		return
 	}
-	p := localWriteProblem("/opt/it's $test", false, os.ErrPermission)
-	if len(p.Commands) != 1 || !strings.HasSuffix(p.Commands[0], `-- '/opt/it'"'"'s $test'`) {
-		t.Fatalf("unquoted path: %v", p.Commands)
+	info := accessInfo{known: true, readOnly: true, sandbox: true}
+	result := permissionAdvice(path, false, syscall.EROFS, info)
+	if len(result.Commands) != 1 || strings.Contains(result.Commands[0], "\n") ||
+		!strings.Contains(result.Commands[0], "ReadWritePaths=\"-/mnt/it'\"'\"'s 50%% $test\"") ||
+		!strings.HasSuffix(result.Commands[0], "systemctl daemon-reload && systemctl restart tdm") {
+		t.Fatal(result)
 	}
-}
-
-func TestNFSWriteProblem(t *testing.T) {
-	problem := nfsWriteProblem(directoryProblem{Path: "/mnt/o13"}, "65534")
-	if !strings.HasSuffix(problem.Detail, " / GID 65534") || len(problem.Commands) != 1 ||
-		!strings.Contains(problem.Commands[0], `test "$tdm_gid" = 65534`) ||
-		!strings.Contains(problem.Commands[0], `"SupplementaryGroups=$tdm_gid"`) {
-		t.Fatalf("missing local NFS group guidance: %+v", problem)
+	for _, bad := range []string{"/mnt/a\nb", "/mnt/../etc", "/", "relative"} {
+		if result := permissionAdvice(bad, false, syscall.EROFS, info); len(result.Commands) > 0 {
+			t.Fatal(result)
+		}
 	}
-	if problem := nfsWriteProblem(directoryProblem{Path: "/mnt/o13"}, ""); len(problem.Commands) != 0 {
-		t.Fatalf("suggested a group without write access: %+v", problem)
+	command := localGrant(path, "999", false)
+	for _, line := range []string{result.Commands[0], writableHostPath(path) + command} {
+		if out, err := exec.Command("sh", "-n", "-c", line).CombinedOutput(); err != nil {
+			t.Fatalf("invalid shell syntax: %v %s", err, out)
+		}
 	}
-	if path := os.Getenv("TDM_TEST_NFS_PATH"); path != "" {
-		if problem := localWriteProblem(path, false, os.ErrPermission); problem.Error != "下载服务无法写入这个 NFS 目录" {
-			t.Fatalf("failed to detect the NFS mount: %+v", problem)
+	if !strings.Contains(command, "apt-get install -y acl") || !strings.HasSuffix(command, "u:999:rwx -- '/mnt/it'\"'\"'s 50% $test'") {
+		t.Fatal(command)
+	}
+	if dir := os.Getenv("TDM_TEST_READONLY_DIR"); dir != "" {
+		err := testLocalDestination(&Destination{Type: "local", Path: dir})
+		if !errors.Is(err, syscall.EROFS) || len(localWriteProblem(dir, false, err).Commands) != 1 {
+			t.Fatalf("service sandbox not detected: %v %+v", err, directoryAccess(dir))
 		}
 	}
 }

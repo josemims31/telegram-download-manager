@@ -1,9 +1,11 @@
 package main
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
-	"runtime"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -42,64 +44,105 @@ func testLocalDestination(dst *Destination) error {
 	return errors.Join(writeErr, closeErr, removeErr)
 }
 
+type accessInfo struct {
+	known, nfs, network, readOnly, sandbox, owner bool
+}
+
+func writableMount(path, mounts string, host bool) bool {
+	best := 0
+	writable := false
+	for line := range strings.SplitSeq(mounts, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 10 {
+			continue
+		}
+		mount := strings.ReplaceAll(fields[4], `\040`, " ")
+		mount = strings.ReplaceAll(mount, `\134`, "\\")
+		if len(mount) < best || mount != "/" && path != mount && !strings.HasPrefix(path, mount+"/") {
+			continue
+		}
+		best = len(mount)
+		isRW := func(options string) bool {
+			return strings.HasPrefix(options, "rw,") || options == "rw"
+		}
+		writable = isRW(fields[len(fields)-1]) && (!host || isRW(fields[5]))
+	}
+	return writable
+}
+
 func localWriteProblem(path string, network bool, err error) directoryProblem {
-	result := directoryProblem{Error: "无法在本地下载目录写入", Path: path}
 	if errors.Is(err, errNetworkMount) {
-		result.Error = errNetworkMount.Error()
+		return directoryProblem{Error: errNetworkMount.Error(), Path: path}
+	}
+	if errors.Is(err, syscall.EROFS) || errors.Is(err, os.ErrPermission) {
+		return permissionAdvice(path, network, err, directoryAccess(path))
+	}
+	var pathError *os.PathError
+	if errors.As(err, &pathError) {
+		err = pathError.Err
+	}
+	return directoryProblem{Error: "无法在本地下载目录写入", Path: path, Detail: err.Error()}
+}
+
+func permissionAdvice(path string, network bool, err error, info accessInfo) directoryProblem {
+	result := directoryProblem{Error: "下载服务没有该目录的写入或访问权限", Path: path}
+	safe := info.known && filepath.IsAbs(path) && filepath.Clean(path) == path && path != "/" &&
+		!strings.ContainsFunc(path, unicode.IsControl)
+	uid := strconv.Itoa(os.Geteuid())
+	if info.readOnly || errors.Is(err, syscall.EROFS) {
+		result.Error = "目录只读"
+		result.Hint = "请确认磁盘或网络挂载可写。"
+		if safe && info.sandbox {
+			result.Error = "目录对下载服务只读"
+			result.Hint = "请在 SSH 中以 root 执行以下命令。服务重启后请重新登录并保存。"
+			command := tdmOverrideCommand(path)
+			if !info.network && !network && os.Geteuid() != 0 {
+				// A read-only service mount can mask a second, local permission
+				// error. Recheck as the service user in the host namespace.
+				check := "runuser -u telegram-download-manager -- test "
+				command = "test \"$(id -u telegram-download-manager)\" = " + uid + " && { " + check + "-r " + shellQuote(path) + " && " + check + "-w " + shellQuote(path) + " && " + check + "-x " +
+					shellQuote(path) + " || " + localGrant(path, uid, info.owner) + "; } && " + command
+			}
+			result.Commands = []string{writableHostPath(path) + command}
+		}
 		return result
 	}
-	// Paths that contain control characters are never embedded in commands.
-	canShowCommands := runtime.GOOS == "linux" && !strings.ContainsFunc(path, unicode.IsControl)
-	switch {
-	case errors.Is(err, syscall.EROFS):
-		result.Error = path + "对本软件是只读的"
-		result.Path = ""
-		result.Hint = "请确认磁盘或网络挂载可写。"
-		if canShowCommands {
-			result.Error += "，请在ssh执行以下命令授权"
-			result.Hint = ""
-			setting := "ReadWritePaths=" + strconv.Quote("-"+strings.ReplaceAll(path, "%", "%%"))
-			result.Commands = []string{tdmOverrideCommand(shellQuote(setting))}
+	if info.nfs || info.network || network {
+		if info.nfs {
+			result.Error = "下载服务无法写入这个 NFS 目录"
 		}
-	case errors.Is(err, os.ErrPermission):
-		result.Error = "下载服务没有该目录的写入或访问权限"
-		result.Hint = "请给下载服务账号授予该目录的读写和进入权限，父目录也需要允许该账号进入。"
-		if nfs, gid := nfsWriteGroup(path); nfs {
-			return nfsWriteProblem(result, gid)
-		} else if network {
-			result.Hint = "请在共享服务器上给下载服务的数字 UID 或映射账号授予读写权限。"
-			result.Detail = "UID " + strconv.Itoa(os.Geteuid())
-		} else if canShowCommands {
-			result.Commands = []string{"sudo setfacl -m u:" + strconv.Itoa(os.Geteuid()) + ":rwx -- " + shellQuote(path)}
-		}
-	default:
-		var pathError *os.PathError
-		if errors.As(err, &pathError) {
-			err = pathError.Err
-		}
-		result.Detail = err.Error()
+		result.Hint = "请在共享服务器上给下载服务的数字 UID 或映射账号授予读写权限。"
+		result.Detail = "UID " + uid
+		return result
+	}
+	result.Hint = "请给下载服务账号授予该目录的读写和进入权限，父目录也需要允许该账号进入。"
+	if safe && os.Geteuid() != 0 && errors.Is(err, syscall.EACCES) {
+		result.Hint = "请在 SSH 中以 root 执行以下命令，然后重新检测并保存。"
+		result.Commands = []string{writableHostPath(path) + localGrant(path, uid, info.owner)}
 	}
 	return result
 }
 
-func nfsWriteProblem(result directoryProblem, gid string) directoryProblem {
-	result.Error = "下载服务无法写入这个 NFS 目录"
-	result.Detail = "UID " + strconv.Itoa(os.Geteuid())
-	result.Hint = "请确认 NFS 共享允许此服务账号或其所属组写入。没有可写身份时，请联系共享管理员。"
-	if gid != "" {
-		result.Detail += " / GID " + gid
-		result.Hint = "目录的所属组已有写权限。若共享按 UID/GID 授权且管理员允许使用此组，请在本机以 root 执行命令并输入显示的 GID。"
-		result.Commands = []string{"printf 'Authorized NFS group ID: ' && read -r tdm_gid && " +
-			`test "$tdm_gid" = ` + gid + " && " + tdmOverrideCommand(`"SupplementaryGroups=$tdm_gid"`)}
-	}
-	return result
+func writableHostPath(path string) string {
+	quoted := shellQuote(path)
+	return "test \"$(realpath -e -- " + quoted + ")\" = " + quoted +
+		" && findmnt -n -o VFS-OPTIONS -T " + quoted + " | grep -Eq '(^|,)rw(,|$)' && "
 }
 
-func tdmOverrideCommand(quotedSetting string) string {
-	const overrideDir = "/etc/systemd/system/tdm.service.d"
-	return "mkdir -p " + overrideDir +
-		" && { echo && echo '[Service]' && printf '%s\\n' " + quotedSetting +
-		"; } >> " + overrideDir + "/override.conf && systemctl daemon-reload && systemctl restart tdm"
+func localGrant(path, uid string, owner bool) string {
+	if owner {
+		return "chmod u+rwx -- " + shellQuote(path)
+	}
+	return "(command -v setfacl >/dev/null || apt-get install -y acl) && setfacl -m u:" + uid + ":rwx -- " + shellQuote(path)
+}
+
+func tdmOverrideCommand(path string) string {
+	const dir = "/etc/systemd/system/tdm.service.d"
+	file := fmt.Sprintf("%s/download-%x.conf", dir, sha256.Sum256([]byte(path)))
+	setting := "ReadWritePaths=" + strconv.Quote("-"+strings.ReplaceAll(path, "%", "%%"))
+	return "mkdir -p " + dir +
+		" && printf '%s\\n' '[Service]' " + shellQuote(setting) + " > " + file +
+		" && systemctl daemon-reload && systemctl restart tdm"
 }
 
 func shellQuote(value string) string {

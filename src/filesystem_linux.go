@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -65,9 +64,13 @@ func networkVolume(root *os.Root) bool {
 	if err := unix.Fstatfs(int(dir.Fd()), &info); err != nil {
 		return false
 	}
+	return isNetworkFS(uint32(info.Type))
+}
+
+func isNetworkFS(kind uint32) bool {
 	const cifsMagic = 0xff534d42
 	const smb2Magic = 0xfe534d42
-	switch uint32(info.Type) {
+	switch kind {
 	case unix.NFS_SUPER_MAGIC, cifsMagic, smb2Magic:
 		return true
 	default:
@@ -75,19 +78,27 @@ func networkVolume(root *os.Root) bool {
 	}
 }
 
-func nfsWriteGroup(name string) (bool, string) {
+func directoryAccess(path string) accessInfo {
 	var fs unix.Statfs_t
-	if err := unix.Statfs(name, &fs); err != nil || fs.Type != unix.NFS_SUPER_MAGIC {
-		return false, ""
+	if unix.Statfs(path, &fs) != nil {
+		return accessInfo{}
 	}
-	var dir unix.Stat_t
-	if err := unix.Stat(name, &dir); err != nil || dir.Mode&0070 != 0070 || dir.Gid == 0 ||
-		int(dir.Uid) == os.Geteuid() || int(dir.Gid) == os.Getegid() {
-		return true, ""
+	var stat unix.Stat_t
+	if unix.Lstat(path, &stat) != nil || stat.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return accessInfo{}
 	}
-	groups, err := os.Getgroups()
-	if err != nil || slices.Contains(groups, int(dir.Gid)) {
-		return true, ""
+	info := accessInfo{known: true, nfs: fs.Type == unix.NFS_SUPER_MAGIC,
+		network: isNetworkFS(uint32(fs.Type)), owner: int(stat.Uid) == os.Geteuid(),
+		readOnly: fs.Flags&unix.ST_RDONLY != 0}
+	if info.readOnly && os.Getenv("INVOCATION_ID") != "" {
+		// PID 1 sees host mounts. Its mountinfo may be restricted, so also
+		// check the underlying filesystem and recheck from the root shell.
+		host, err := os.ReadFile("/proc/1/mountinfo")
+		if err == nil {
+			info.sandbox = writableMount(path, string(host), true)
+		} else if mounts, err := os.ReadFile("/proc/self/mountinfo"); err == nil {
+			info.sandbox = writableMount(path, string(mounts), false)
+		}
 	}
-	return true, strconv.FormatUint(uint64(dir.Gid), 10)
+	return info
 }

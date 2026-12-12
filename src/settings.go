@@ -132,7 +132,8 @@ func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 				}
 				path, err := validLocalDir(t.Path)
 				if errors.Is(err, os.ErrPermission) {
-					respond(w, 403, localWriteProblem(t.Path, t.RequireNetworkMount, err))
+					respond(w, 403, directoryProblem{Error: "无法进入上级目录", Path: t.Path,
+						Hint: "请检查上级目录的进入权限和挂载状态。"})
 					return
 				}
 				if err != nil {

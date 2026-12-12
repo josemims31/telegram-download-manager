@@ -122,9 +122,9 @@ To change the listen address, port, or password, edit `/opt/telegram-download-ma
 
 Under **Settings → Download destinations → Edit**, enter the final save path and enable **Use local disk cache** for individual local or SMB destinations as needed. Mount the NFS share before adding it as a local destination in the dashboard. For file-based configuration, set `requireNetworkMount: true` to fail downloads when the network mount is unavailable. WebDAV always uses the cache. In the config file, use `stageBeforeSaving: true` on a destination. The cache uses `tmp/` in the installation directory beside `data/` and `config/`. The service removes cached files after all destinations are saved and numbers duplicate file names. If a destination write fails, retrying can reuse the complete cached file.
 
-Enter the absolute path of an existing directory on the server when adding or editing a local destination. The dashboard tests write access as the service account. If the test fails, it shows the reason and relevant permission commands or systemd settings.
+Enter the absolute path of an existing directory on the server for local downloads.
 
-The service uses a dedicated system account. To write to another local destination, grant that account access and add the path to `ReadWritePaths` with `systemctl edit tdm`.
+The service uses a dedicated system account. Saving a new or changed local path checks write access. If an authorization command appears, copy it, run it as root over SSH, then select “Check again and save”. Sign in again if the service restarted.
 
 ### Preview
 
