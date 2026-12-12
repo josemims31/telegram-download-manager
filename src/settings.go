@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -76,6 +77,40 @@ func validLocalDir(value string) (string, error) {
 		}
 	}
 	return "", errors.New("本地保存路径必须是已存在的目录")
+}
+
+func checkLocalDirectory(w http.ResponseWriter, dst *Destination, policy func() ([]string, error)) bool {
+	if err := testLocalDestination(dst); err != nil {
+		respond(w, 400, localWriteProblem(dst.Path, dst.RequireNetworkMount, err))
+		return false
+	}
+	paths, err := policy()
+	if p := restartProblem(dst.Path, paths, err); p != nil {
+		respond(w, 400, p)
+		return false
+	}
+	return true
+}
+
+// Probe a copy of a saved destination only. Never apply other form changes.
+func (d *dashboard) checkDirectory(w http.ResponseWriter, r *http.Request) {
+	var form struct{ ID string }
+	if !readJSON(w, r, &form) {
+		return
+	}
+	for _, dst := range d.cfg.Destinations {
+		if dst.ID != form.ID || dst.Type != "local" {
+			continue
+		}
+		if dst.localPath != "" {
+			dst.Path = dst.localPath
+		}
+		if checkLocalDirectory(w, &dst, serviceWritePaths) {
+			respond(w, 200, map[string]string{"path": dst.Path})
+		}
+		return
+	}
+	problem(w, 404, errors.New("所选下载目录不存在"))
 }
 
 func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -173,9 +208,9 @@ func (d *dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, err)
 		return
 	}
+	policy := sync.OnceValues(serviceWritePaths)
 	for _, dst := range newLocal {
-		if err := testLocalDestination(dst); err != nil {
-			respond(w, 400, localWriteProblem(dst.Path, dst.RequireNetworkMount, err))
+		if !checkLocalDirectory(w, dst, policy) {
 			return
 		}
 	}

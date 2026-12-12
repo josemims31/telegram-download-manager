@@ -124,7 +124,7 @@ Under **Settings → Download destinations → Edit**, enter the final save path
 
 Enter the absolute path of an existing directory on the server for local downloads.
 
-The service uses a dedicated system account. Saving a new or changed local path checks write access. If an authorization command appears, copy it, run it as root over SSH, then select “Check again and save”. Sign in again if the service restarted.
+Saving a new or changed local path tests write access and checks whether systemd will allow writes after a service restart. Select “Check again” for a saved directory without applying other edits. If an authorization command appears, copy it and run it as root over SSH. After a restart, sign in again and retry the check or save.
 
 ### Preview
 

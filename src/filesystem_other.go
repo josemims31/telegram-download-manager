@@ -16,6 +16,8 @@ func networkVolume(*os.Root) bool { return false }
 
 func directoryAccess(string) accessInfo { return accessInfo{} }
 
+func serviceWritePaths() ([]string, error) { return nil, nil }
+
 // Open an already resolved path without allowing a replaced path component
 // to redirect the destination. Keep each parent anchored while opening its child.
 func openLocalRoot(name string) (*os.Root, error) {

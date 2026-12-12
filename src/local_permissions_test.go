@@ -102,6 +102,65 @@ func TestLocalStorageRootRejectsSymlinkComponents(t *testing.T) {
 	}
 }
 
+func TestDirectoryRecheck(t *testing.T) {
+	cfg, _ := fixture(t)
+	d := dashboard{cfg: cfg}
+	check := func(body string, code int) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/manage/settings/check-directory", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		d.checkDirectory(w, r)
+		if w.Code != code {
+			t.Fatalf("got %d: %s", w.Code, w.Body.String())
+		}
+	}
+	check(`{"ID":"local"}`, 200)
+	check(`{"ID":"unknown"}`, 404)
+	check(`{"ID":"local","Path":"/etc"}`, 400)
+	dst := &cfg.Destinations[0]
+	dst.RequireNetworkMount = true
+	check(`{"ID":"local"}`, 400)
+	dst.RequireNetworkMount = false
+	w := httptest.NewRecorder()
+	if checkLocalDirectory(w, dst, func() ([]string, error) { return []string{}, nil }) ||
+		!strings.Contains(w.Body.String(), "当前可写") {
+		t.Fatalf("missing restart warning: %s", w.Body.String())
+	}
+	if files, err := os.ReadDir(dst.Path); err != nil || len(files) != 0 || d.applying.Load() {
+		t.Fatal("probe changed directory or settings", files, err)
+	}
+}
+
+func TestDirectoryRestartPolicy(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	const path = "/mnt/huang/media files"
+	for _, paths := range [][]string{nil, {"-/mnt/huang"}, {path}, {"/mnt"}} {
+		if p := restartProblem(path, paths, nil); p != nil {
+			t.Fatal(p)
+		}
+	}
+	for _, paths := range [][]string{{}, {"/mnt/hua"}, {"/mnt/huang/media files/sub"}} {
+		p := restartProblem(path, paths, nil)
+		if p == nil || len(p.Commands) != 1 || strings.ContainsAny(p.Commands[0], "\r\n") ||
+			!strings.Contains(p.Commands[0], `ReadWritePaths="-/mnt/huang/media files"`) ||
+			strings.Contains(p.Commands[0], "setfacl") {
+			t.Fatal(p)
+		}
+	}
+	if p := restartProblem(path, nil, os.ErrPermission); p == nil || len(p.Commands) != 0 {
+		t.Fatal(p)
+	}
+	if os.Getenv("TDM_TEST_READONLY_DIR") != "" {
+		paths, err := serviceWritePaths()
+		if err != nil || paths == nil || restartProblem("/tmp/test", paths, err) != nil || restartProblem(path, paths, err) == nil {
+			t.Fatal("unexpected live policy", paths, err)
+		}
+	}
+}
+
 func TestMountReadOnlySource(t *testing.T) {
 	mounts := "1 2 8:1 / / ro - ext4 /dev/root rw,relatime\n" +
 		"2 1 8:2 / /mnt/my\\040disk rw - ext4 /dev/disk rw\n" +

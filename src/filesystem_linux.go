@@ -1,14 +1,47 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+// Query the running unit, including drop-ins, without a shell or user arguments.
+func serviceWritePaths() ([]string, error) {
+	if os.Getenv("INVOCATION_ID") == "" {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	data, err := exec.CommandContext(ctx, "/usr/bin/busctl", "--json=short", "get-property",
+		"org.freedesktop.systemd1", "/org/freedesktop/systemd1/unit/self",
+		"org.freedesktop.systemd1.Service", "ProtectSystem", "ReadWritePaths").Output()
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	var protection struct{ Data string }
+	if err := dec.Decode(&protection); err != nil {
+		return nil, err
+	}
+	if protection.Data != "strict" {
+		return nil, nil
+	}
+	var paths struct{ Data []string }
+	if err := dec.Decode(&paths); err != nil {
+		return nil, err
+	}
+	return append([]string{}, paths.Data...), nil
+}
 
 // Anchor the resolved destination without following a replaced path component.
 // O_PATH leaves execute-only parent directories usable for traversal.

@@ -70,7 +70,21 @@
         const title = element('strong');
         const location = element('span', undefined, 'muted');
         details.append(title, location);
+        const saved = settings.destinations.find(row => row.ID === box.dataset.id);
+        const check = button(t('重新检测'), async () => {
+            check.disabled = true;
+            settingsNotice(t('正在检测目录…'));
+            try {
+                const result = await request('/manage/settings/check-directory', { ID: saved.ID });
+                if (box.isConnected && !check.hidden) settingsNotice(t('目录检测通过'), false, result);
+            } catch (err) {
+                if (box.isConnected && !check.hidden) settingsNotice(err.message, true, err.problem, check);
+            } finally {
+                check.disabled = false;
+            }
+        });
         function updateSummary() {
+            check.hidden = saved?.Type !== 'local' || list.value !== 'local' || pathInput.value.trim() !== saved.Path;
             title.textContent = nameInput.value.trim() || t('新目录');
             location.textContent = [t(typeLabel[list.value]), pathInput.value.trim()].filter(Boolean).join(' · ');
         }
@@ -88,7 +102,7 @@
         const remove = button(t('移除此目录'), () => box.remove(), 'danger');
         remove.disabled = !!item.Protected;
         if (remove.disabled) remove.title = t('默认下载目录不可移除');
-        actions.append(edit, remove);
+        actions.append(check, edit, remove);
         summary.append(details, actions);
         box.append(summary, editor);
         $('destination-settings-list').append(box);
@@ -137,7 +151,7 @@
         }
     }
 
-    function settingsNotice(message, error = false, problem) {
+    function settingsNotice(message, error = false, problem, retry) {
         const node = $('settings-notice');
         renderNotice(node, message, error, problem);
         if (problem?.commands?.length) {
@@ -153,7 +167,8 @@
                 }
             });
             const actions = element('div', undefined, 'settings-buttons');
-            actions.append(copy, button(t('重新检测并保存'), () => form.requestSubmit()));
+            actions.append(copy, retry ? button(t('重新检测'), () => retry.click())
+                : button(t('重新检测并保存'), () => form.requestSubmit()));
             node.append(actions);
         }
         if (!node.closest('[hidden]')) node.scrollIntoView({ block: 'nearest' });

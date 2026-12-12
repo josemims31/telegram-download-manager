@@ -48,6 +48,35 @@ type accessInfo struct {
 	known, nfs, network, readOnly, sandbox, owner bool
 }
 
+// A later mount can be writable in the current namespace but read-only
+// once systemd rebuilds it. nil means there is no strict service sandbox.
+func restartProblem(path string, paths []string, err error) *directoryProblem {
+	if err != nil {
+		return &directoryProblem{Error: "当前可写，但无法核实服务重启后的写入权限", Path: path,
+			Hint: "请检查 busctl 是否可用，以及服务能否读取 systemd 配置。"}
+	}
+	if paths == nil {
+		return nil
+	}
+	for _, base := range paths {
+		base = strings.TrimLeft(base, "-+")
+		if filepath.IsAbs(base) && within(base, path) {
+			return nil
+		}
+	}
+	p := &directoryProblem{Error: "当前可写，但服务重启后目录可能变为只读", Path: path}
+	if safeGrantPath(path) {
+		p.Hint = "请在 SSH 中以 root 执行以下命令。服务重启后请重新登录并检测目录。"
+		p.Commands = []string{writableHostPath(path) + tdmOverrideCommand(path)}
+	}
+	return p
+}
+
+func safeGrantPath(path string) bool {
+	return filepath.IsAbs(path) && filepath.Clean(path) == path && path != "/" &&
+		!strings.ContainsFunc(path, unicode.IsControl)
+}
+
 func writableMount(path, mounts string, host bool) bool {
 	best := 0
 	writable := false
@@ -86,8 +115,7 @@ func localWriteProblem(path string, network bool, err error) directoryProblem {
 
 func permissionAdvice(path string, network bool, err error, info accessInfo) directoryProblem {
 	result := directoryProblem{Error: "下载服务没有该目录的写入或访问权限", Path: path}
-	safe := info.known && filepath.IsAbs(path) && filepath.Clean(path) == path && path != "/" &&
-		!strings.ContainsFunc(path, unicode.IsControl)
+	safe := info.known && safeGrantPath(path)
 	uid := strconv.Itoa(os.Geteuid())
 	if info.readOnly || errors.Is(err, syscall.EROFS) {
 		result.Error = "目录只读"

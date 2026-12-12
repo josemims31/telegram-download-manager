@@ -102,6 +102,7 @@ func (d *dashboard) routes() http.Handler {
 	protected("POST /manage/files/delete", d.deleteFiles)
 	protected("GET /manage/settings", d.getSettings)
 	protected("PUT /manage/settings", d.putSettings)
+	protected("POST /manage/settings/check-directory", d.checkDirectory)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
